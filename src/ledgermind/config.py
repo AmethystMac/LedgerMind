@@ -10,12 +10,13 @@ Two sources, kept apart on purpose:
   never show up in reprs or logs.
 """
 
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_CONFIG_PATH = Path("config.toml")
@@ -42,6 +43,32 @@ class LoggingSettings(BaseModel):
     backup_count: int = Field(default=5, ge=1, strict=True)
 
 
+# https:// for anything real; plain http:// only to a test server on this machine.
+_BASE_URL_PATTERN = re.compile(r"https://[^/\s:]+(:\d+)?|http://(127\.0\.0\.1|localhost)(:\d+)?")
+
+
+class BinanceSettings(BaseModel):
+    """The ``[binance]`` section: Binance's public REST API (market data)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: str = "https://api.binance.com"
+    timeout_seconds: float = Field(default=10, gt=0, le=60)
+    # Binance allows 6000 request weight a minute per IP and bans IPs that keep going over.
+    # Stay well below it; the bot needs far less.
+    weight_budget_per_minute: int = Field(default=3000, ge=100, le=6000, strict=True)
+
+    @field_validator("base_url")
+    @classmethod
+    def _check_base_url(cls, value: str) -> str:
+        url = value.rstrip("/")
+        if not _BASE_URL_PATTERN.fullmatch(url):
+            raise ValueError(
+                "must be an https:// address without a path, like https://api.binance.com"
+            )
+        return url
+
+
 class Settings(BaseModel):
     """Tunables from ``config.toml``."""
 
@@ -49,6 +76,7 @@ class Settings(BaseModel):
 
     mode: Mode = "paper"
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    binance: BinanceSettings = Field(default_factory=BinanceSettings)
 
 
 class Secrets(BaseSettings):

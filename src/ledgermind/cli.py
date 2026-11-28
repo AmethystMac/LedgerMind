@@ -1,15 +1,18 @@
-"""The command line: ``python -m ledgermind run | status``.
+"""The command line: ``python -m ledgermind run | status | market``.
 
 - ``run`` starts the bot (scheduler and all jobs) until Ctrl+C or SIGTERM.
 - ``status`` prints the mode, the database path, the last heartbeat and the last run of each
   job. It only reads the database and logs to the console only, so it's safe to run while the
   bot is running in another terminal.
+- ``market`` is a live check of the Binance client: best bid/ask and the minimum order for a
+  few pairs. It logs to the console only and doesn't touch the database.
 
 Run both from the project folder: ``config.toml``, ``.env``, ``data/`` and ``logs/`` are found
 relative to it.
 """
 
 import argparse
+import asyncio
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -40,6 +43,8 @@ def main(
         return 0
     if args.command == "status":
         return _status(config_path, env_path, db_path)
+    if args.command == "market":
+        return _market(config_path, env_path, args.symbols)
     parser.print_help(sys.stderr)
     return 2
 
@@ -53,6 +58,15 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="command")
     commands.add_parser("run", help="run the bot until Ctrl+C or SIGTERM")
     commands.add_parser("status", help="show mode, database, last heartbeat and last run per job")
+    market = commands.add_parser(
+        "market", help="live Binance check: bid/ask and minimum order for a few pairs"
+    )
+    market.add_argument(
+        "symbols",
+        nargs="*",
+        metavar="PAIR",
+        help="pairs to show, e.g. BTCUSDT (default: BTC, ETH, SOL, JUP and PEPE against USDT)",
+    )
     return parser
 
 
@@ -65,4 +79,20 @@ def _status(config_path: Path, env_path: Path, db_path: Path) -> int:
         print(f"Status error: {exc}", file=sys.stderr)
         return 1
     print(format_status(report))
+    return 0
+
+
+def _market(config_path: Path, env_path: Path, symbols: list[str]) -> int:
+    config = load_config_or_exit(config_path, env_path)
+    setup_logging(config.settings.logging, None)  # console only: never touch the log file
+    # Imported here: ccxt takes a few seconds to import, which `status` shouldn't pay for.
+    from ledgermind.market_check import DEFAULT_PAIRS, check_market, format_market_check
+    from ledgermind.sources.binance_market import BinanceError
+
+    try:
+        check = asyncio.run(check_market(config.settings.binance, symbols or DEFAULT_PAIRS))
+    except BinanceError as exc:
+        print(f"Binance error: {exc}", file=sys.stderr)
+        return 1
+    print(format_market_check(check))
     return 0

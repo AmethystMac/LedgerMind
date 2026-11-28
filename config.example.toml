@@ -16,3 +16,12 @@ level = "INFO"
 max_file_bytes = 5_000_000
 # How many old files (ledgermind.log.1, .2, ...) to keep; the oldest is deleted. Minimum 1.
 backup_count = 5
+
+[binance]
+# Binance's public API, used for prices and each pair's trading rules (no API key needed).
+base_url = "https://api.binance.com"
+# Give up on a request after this many seconds (more than 0, at most 60).
+timeout_seconds = 10
+# Binance allows 6000 "request weight" a minute per IP and bans IPs that keep going over.
+# The bot waits for the next minute rather than go past this budget (100 to 6000).
+weight_budget_per_minute = 3000

@@ -6,6 +6,7 @@ import pytest
 
 from ledgermind.config import (
     AppConfig,
+    BinanceSettings,
     ConfigError,
     LoggingSettings,
     Secrets,
@@ -226,6 +227,77 @@ def test_unknown_logging_key_is_rejected(tmp_path: Path) -> None:
     message = str(excinfo.value)
     assert "logging.levl" in message
     assert "unknown" in message.lower()
+
+
+# --- binance section -------------------------------------------------------------------
+
+
+def test_binance_defaults(tmp_path: Path) -> None:
+    config = load(tmp_path, "")
+
+    assert config.settings.binance == BinanceSettings()
+    assert config.settings.binance.base_url == "https://api.binance.com"
+    assert config.settings.binance.timeout_seconds == 10
+    assert config.settings.binance.weight_budget_per_minute == 3000
+
+
+def test_binance_section_loads(tmp_path: Path) -> None:
+    config = load(
+        tmp_path,
+        '[binance]\nbase_url = "https://api1.binance.com"\ntimeout_seconds = 5\n'
+        "weight_budget_per_minute = 1200\n",
+    )
+
+    assert config.settings.binance.base_url == "https://api1.binance.com"
+    assert config.settings.binance.timeout_seconds == 5
+    assert config.settings.binance.weight_budget_per_minute == 1200
+
+
+def test_binance_base_url_trailing_slash_is_dropped(tmp_path: Path) -> None:
+    config = load(tmp_path, '[binance]\nbase_url = "https://api.binance.com/"\n')
+
+    assert config.settings.binance.base_url == "https://api.binance.com"
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://api.binance.com", "api.binance.com", "ftp://api.binance.com", "", "https://"],
+)
+def test_binance_base_url_must_be_https(tmp_path: Path, url: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f'[binance]\nbase_url = "{url}"\n')
+
+    assert "binance.base_url" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8080", "http://localhost:9000"])
+def test_binance_base_url_may_be_plain_http_on_this_machine(url: str) -> None:
+    """Only for a local test server; nothing real is ever sent unencrypted."""
+    assert BinanceSettings(base_url=url).base_url == url
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 61])
+def test_binance_timeout_out_of_range_is_rejected(tmp_path: Path, seconds: int) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[binance]\ntimeout_seconds = {seconds}\n")
+
+    assert "binance.timeout_seconds" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("budget", [0, 99, 6001])
+def test_binance_weight_budget_out_of_range_is_rejected(tmp_path: Path, budget: int) -> None:
+    # Binance's own limit is 6000 a minute; going over it gets the IP banned.
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[binance]\nweight_budget_per_minute = {budget}\n")
+
+    assert "binance.weight_budget_per_minute" in str(excinfo.value)
+
+
+def test_unknown_binance_key_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, '[binance]\nbase_ur = "https://api.binance.com"\n')
+
+    assert "binance.base_ur" in str(excinfo.value)
 
 
 # --- committed templates stay in sync with the code ------------------------------------

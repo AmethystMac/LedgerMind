@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from fake_binance import FakeBinance
 from ledgermind import __version__, app
 from ledgermind.cli import main
 from ledgermind.db.migrate import open_database
@@ -83,6 +84,7 @@ def test_no_command_prints_help_and_exits_2(capsys: pytest.CaptureFixture[str]) 
     err = capsys.readouterr().err
     assert "run" in err
     assert "status" in err
+    assert "market" in err
 
 
 def test_unknown_command_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
@@ -154,7 +156,7 @@ def test_status_without_database_exits_1_with_message(
     assert not paths["db_path"].exists()
 
 
-@pytest.mark.parametrize("command", ["run", "status"])
+@pytest.mark.parametrize("command", ["run", "status", "market"])
 def test_bad_config_exits_with_message(paths: dict[str, Path], command: str) -> None:
     paths["config_path"].write_text('mode = "yolo"\n', encoding="utf-8")
 
@@ -164,6 +166,118 @@ def test_bad_config_exits_with_message(paths: dict[str, Path], command: str) -> 
     assert isinstance(excinfo.value.code, str)
     assert "mode" in excinfo.value.code
     assert not paths["log_dir"].exists()
+
+
+# --- market (live smoke check of the Binance client) ------------------------------------
+
+EXCHANGE_INFO = "/api/v3/exchangeInfo"
+BOOK_TICKER = "/api/v3/ticker/bookTicker"
+
+
+@pytest.fixture
+def market_paths(paths: dict[str, Path], fake_binance: FakeBinance) -> dict[str, Path]:
+    paths["config_path"].write_text(
+        f'mode = "paper"\n[binance]\nbase_url = "{fake_binance.base_url}"\n', encoding="utf-8"
+    )
+    return paths
+
+
+def five_pair_quotes() -> list[dict[str, str]]:
+    prices = {
+        "BTCUSDT": ("59278.02", "59278.03"),
+        "ETHUSDT": ("1650.47", "1650.48"),
+        "SOLUSDT": ("71.23", "71.24"),
+        "JUPUSDT": ("0.1901", "0.1902"),
+        "PEPEUSDT": ("0.00000331", "0.00000332"),
+    }
+    return [
+        {"symbol": s, "bidPrice": b, "bidQty": "1", "askPrice": a, "askQty": "1"}
+        for s, (b, a) in prices.items()
+    ]
+
+
+def test_market_prints_bid_ask_and_min_order_for_five_pairs(
+    market_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_binance.reply(EXCHANGE_INFO, fixture="binance/exchange_info.json")
+    fake_binance.reply(BOOK_TICKER, five_pair_quotes())
+
+    code = main(["market"], **market_paths)
+
+    assert code == 0
+    lines = capsys.readouterr().out.splitlines()
+    btc = next(line for line in lines if line.startswith("BTCUSDT"))
+    assert "59278.02" in btc
+    assert "59278.03" in btc
+    assert "5 USDT" in btc
+    assert "0.00001" in btc
+    pepe = next(line for line in lines if line.startswith("PEPEUSDT"))
+    assert "1 USDT" in pepe
+    for symbol in ("ETHUSDT", "SOLUSDT", "JUPUSDT"):
+        assert any(line.startswith(symbol) and "5 USDT" in line for line in lines)
+    assert any("5 trading spot USDT pairs" in line for line in lines)
+    [quotes] = fake_binance.requests_to(BOOK_TICKER)
+    assert quotes.query == {"symbols": '["BTCUSDT","ETHUSDT","SOLUSDT","JUPUSDT","PEPEUSDT"]'}
+
+
+def test_market_with_chosen_pairs(
+    market_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_binance.reply(EXCHANGE_INFO, fixture="binance/exchange_info.json")
+    fake_binance.reply(BOOK_TICKER, fixture="binance/book_ticker_btcusdt.json")
+
+    code = main(["market", "btcusdt", "ETHBTC"], **market_paths)
+
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "59278.02" in out
+    assert any(
+        line.startswith("ETHBTC") and "not a trading spot USDT pair" in line
+        for line in out.splitlines()
+    )
+    [quotes] = fake_binance.requests_to(BOOK_TICKER)
+    assert quotes.query == {"symbol": "BTCUSDT"}
+
+
+def test_market_with_no_tradable_pair_skips_the_quote_call(
+    market_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_binance.reply(EXCHANGE_INFO, fixture="binance/exchange_info.json")
+
+    code = main(["market", "NOPEUSDT"], **market_paths)
+
+    assert code == 0
+    assert "not a trading spot USDT pair" in capsys.readouterr().out
+    assert fake_binance.requests_to(BOOK_TICKER) == []
+
+
+def test_market_when_binance_fails_exits_1_with_message(
+    market_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_binance.reply(
+        EXCHANGE_INFO, {"code": -1000, "msg": "An unknown error occurred."}, status=503
+    )
+
+    code = main(["market"], **market_paths)
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "Binance error" in captured.err
+    assert "503" in captured.err
+    assert "Traceback" not in captured.err
+    assert captured.out == ""
+
+
+def test_market_logs_to_the_console_only(
+    market_paths: dict[str, Path], fake_binance: FakeBinance
+) -> None:
+    fake_binance.reply(EXCHANGE_INFO, fixture="binance/exchange_info.json")
+    fake_binance.reply(BOOK_TICKER, five_pair_quotes())
+
+    assert main(["market"], **market_paths) == 0
+
+    assert not market_paths["log_dir"].exists()
+    assert not market_paths["db_path"].exists()
 
 
 # --- the real processes, end to end ----------------------------------------------------

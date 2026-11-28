@@ -156,6 +156,16 @@ uv run python -m ledgermind status
 database path, the last heartbeat and the last run of each job. A heartbeat from a few seconds
 ago means the bot is alive. If `status` says the heartbeat is stale, the bot has stopped.
 
+To check that the laptop can reach Binance (no API key needed, nothing is traded):
+
+```bash
+uv run python -m ledgermind market
+```
+
+It prints the best bid and ask and the minimum order for BTC, ETH, SOL, JUP and PEPE against
+USDT (or the pairs you name, e.g. `market BTCUSDT`). An error such as a timeout or HTTP 418/429
+means Binance can't be reached or is limiting this IP; a VPN exit is a common cause.
+
 To find the laptop's address on your home network, run `hostname -I` on it. SSH needs the SSH
 server running on the laptop (`sudo systemctl enable --now sshd`).
 
@@ -184,7 +194,8 @@ tail -n 50 logs/ledgermind.log
 2. `tmux ls`: is the `ledgermind` session still there? `tmux attach -t ledgermind` to see the
    last output.
 3. `tail -n 100 logs/ledgermind.log`: look for `ERROR` or a traceback.
-4. Restart: Ctrl+C in tmux (if it's still running), then `uv run python -m ledgermind run`.
+4. `uv run python -m ledgermind market`: can the laptop reach Binance?
+5. Restart: Ctrl+C in tmux (if it's still running), then `uv run python -m ledgermind run`.
 
 Don't open the database with the system `sqlite3` tool: on CentOS Stream 9 it's too old for
 this schema and reports `malformed database schema`. The database is fine; use `status`, or

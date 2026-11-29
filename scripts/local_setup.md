@@ -104,6 +104,17 @@ It prints how many coins got a pool on each chain, and which coins have none. An
 means GeckoTerminal is limiting this IP (a VPN exit is a common cause): the bot already waits
 and retries a few times, so just try again later.
 
+Check the USDT to rupee rate (no key needed):
+
+```bash
+uv run python -m ledgermind fx
+```
+
+It prints something like `1 USDT = 92.91 INR (live from CoinGecko, ...)` and saves the rate.
+If CoinGecko can't be reached, it prints the last saved rate instead and says how old it is;
+a saved rate older than 24 hours (`[fx] max_fallback_age_hours`) isn't used, and you get an
+`FX error` saying why.
+
 Every setting you can change is in `config.toml`, one section per area, with a one-line comment
 above each. A setting missing from your `config.toml` uses its default; to change a new one,
 copy its line from `config.example.toml`. Leave the `[do_not_edit]` section alone.
@@ -167,7 +178,9 @@ uv run python -m ledgermind run
 
 You'll see a heartbeat line at start and then one every 60 seconds. The bot also refreshes its
 coins and pools (the same work as `map-tokens` and `find-pools`) once at start and then every
-24 hours: a `universe: ok` line about 5 minutes after start. That needs the Binance key in `.env`;
+24 hours: a `universe: ok` line about 5 minutes after start. It also fetches the USDT to rupee
+rate at start and every 30 minutes (`[fx] refresh_minutes`): an `fx: ok` line. If CoinGecko is
+down, `fx: failed` says so, and the bot keeps using the last rate for up to 24 hours. That needs the Binance key in `.env`;
 without it, or if Binance or GeckoTerminal is down, you'll see one `universe: failed` line saying
 why, the bot keeps running, and the next day's run tries again. To leave it running, detach
 with **Ctrl+B, then D**. To come back later:
@@ -234,6 +247,7 @@ tail -n 50 logs/ledgermind.log
 4. `uv run python -m ledgermind market`: can the laptop reach Binance?
    `uv run python -m ledgermind map-tokens`: does the API key still work?
    `uv run python -m ledgermind find-pools`: can the laptop reach GeckoTerminal? (slow)
+   `uv run python -m ledgermind fx`: can the laptop reach CoinGecko?
 5. Restart: Ctrl+C in tmux (if it's still running), then `uv run python -m ledgermind run`.
 
 Don't open the database with the system `sqlite3` tool: on CentOS Stream 9 it's too old for

@@ -42,7 +42,31 @@ timeout_seconds = 10
 # Most GeckoTerminal calls per minute, shared by every job (1 to 30; its free limit is about 5).
 calls_per_minute = 5
 
+# --- CoinGecko: the free API (no key) for the USDT to rupee rate --------------------------
+[coingecko]
+# CoinGecko's API address (https only).
+base_url = "https://api.coingecko.com/api/v3"
+# Give up on a CoinGecko request after this many seconds (more than 0, at most 60).
+timeout_seconds = 10
+
+# --- FX: the USDT to rupee rate, for the pot, the tax ledger and the report -----------------
+[fx]
+# How often to fetch the rate, in minutes (5 to 1440); a rate younger than this is reused.
+refresh_minutes = 30
+# If CoinGecko is down, keep using the last rate for at most this many hours (1 to 168), then stop.
+max_fallback_age_hours = 24
+
 # --- WARNING: DO NOT EDIT below this line. Wrong values here will break the bot or get it blocked.
 [do_not_edit.geckoterminal]
 # Seconds to wait before each retry after "too many requests", a server error or a timeout.
 retry_waits_seconds = [30, 60, 120]
+
+[do_not_edit.coingecko]
+# Seconds to wait before each retry after "too many requests", a server error or a timeout.
+retry_waits_seconds = [30, 30]
+
+[do_not_edit.fx]
+# Lowest believable rupees per USDT; a lower rate from CoinGecko is treated as broken and ignored.
+min_usdt_inr = 50
+# Highest believable rupees per USDT; a higher rate from CoinGecko is treated as broken and ignored.
+max_usdt_inr = 200

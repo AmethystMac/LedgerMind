@@ -250,3 +250,52 @@ def deactivate_pools_of_inactive_tokens(conn: sqlite3.Connection, *, updated_at:
         (to_db_time(updated_at),),
     )
     return cursor.rowcount
+
+
+# --- fx_rates --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FxRateRow:
+    """One saved USDT→INR rate."""
+
+    usdt_inr_rate: Decimal  # rupees per 1 USDT
+    fetched_at: datetime
+    source_updated_at: datetime | None  # when the source last updated it, if it said
+
+
+def insert_fx_rate(
+    conn: sqlite3.Connection,
+    *,
+    usdt_inr_rate: Decimal,
+    fetched_at: datetime,
+    source: str,
+    source_updated_at: datetime | None,
+) -> None:
+    """Save a rate fetched from ``source``."""
+    conn.execute(
+        "INSERT INTO fx_rates (fetched_at, usdt_inr_rate, source, source_updated_at) "
+        "VALUES (?, ?, ?, ?)",
+        (
+            to_db_time(fetched_at),
+            str(usdt_inr_rate),
+            source,
+            None if source_updated_at is None else to_db_time(source_updated_at),
+        ),
+    )
+
+
+def latest_fx_rate(conn: sqlite3.Connection) -> FxRateRow | None:
+    """The most recently fetched rate, or ``None`` if none has been saved."""
+    row = conn.execute(
+        "SELECT usdt_inr_rate, fetched_at, source_updated_at FROM fx_rates "
+        "ORDER BY fetched_at DESC, id DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    rate, fetched_at, source_updated_at = row
+    return FxRateRow(
+        usdt_inr_rate=Decimal(rate),
+        fetched_at=from_db_time(fetched_at),
+        source_updated_at=_optional_time(source_updated_at),
+    )

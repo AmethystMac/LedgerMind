@@ -7,7 +7,7 @@ finish (up to a grace period) before closing everything.
 
 Jobs are ``async`` functions and run on the event loop, the same thread that owns the database
 connection, so they can share it. They also share one GeckoTerminal client, whose rate limit
-covers every call any job makes.
+covers every call any job makes, and one CoinGecko client (the USDT→INR rate).
 """
 
 import asyncio
@@ -35,6 +35,7 @@ from ledgermind.jobs import Job, heartbeat, run_recorded, utc_now
 from ledgermind.logging_setup import DEFAULT_LOG_DIR, setup_logging
 
 if TYPE_CHECKING:
+    from ledgermind.sources.fx import CoinGecko
     from ledgermind.sources.geckoterminal import GeckoTerminal
 
 logger = logging.getLogger(__name__)
@@ -60,11 +61,12 @@ class ScheduledJob:
 
 
 def default_jobs(
-    conn: sqlite3.Connection, config: AppConfig, gecko: "GeckoTerminal"
+    conn: sqlite3.Connection, config: AppConfig, gecko: "GeckoTerminal", coingecko: "CoinGecko"
 ) -> list[ScheduledJob]:
-    """The jobs the app runs, sharing ``conn`` and ``gecko``. Later phases add theirs here."""
+    """The jobs the app runs, sharing ``conn`` and the API clients. Later phases add theirs here."""
     # Imported here: ccxt takes seconds to import, which `status` (it imports this module)
     # shouldn't pay for. Here it's paid once at start-up, before any job runs.
+    from ledgermind.sources.fx import refresh_fx
     from ledgermind.universe.job import refresh_universe
 
     settings, secrets = config.settings, config.secrets
@@ -78,6 +80,11 @@ def default_jobs(
             "universe",
             partial(refresh_universe, conn, settings, secrets, gecko),
             IntervalTrigger(hours=UNIVERSE_INTERVAL_HOURS, timezone=UTC),
+        ),
+        ScheduledJob(
+            "fx",
+            partial(refresh_fx, conn, coingecko, settings.fx, settings.do_not_edit.fx),
+            IntervalTrigger(minutes=settings.fx.refresh_minutes, timezone=UTC),
         ),
     ]
 
@@ -132,15 +139,18 @@ async def run_app(
                 config.settings.mode,
                 db_path,
             )
+            from ledgermind.sources.fx import CoinGecko
             from ledgermind.sources.geckoterminal import GeckoTerminal
 
             settings = config.settings
-            async with GeckoTerminal(
-                settings.geckoterminal, settings.do_not_edit.geckoterminal
-            ) as gecko:
+            async with (
+                GeckoTerminal(settings.geckoterminal, settings.do_not_edit.geckoterminal) as gecko,
+                CoinGecko(settings.coingecko, settings.do_not_edit.coingecko) as coingecko,
+            ):
                 running: set[asyncio.Task[None]] = set()
                 scheduler = _build_scheduler()
-                for job in default_jobs(conn, config, gecko) if jobs is None else jobs:
+                wired = default_jobs(conn, config, gecko, coingecko) if jobs is None else jobs
+                for job in wired:
                     _add_job(scheduler, conn, job, running)
                 scheduler.start()
                 try:

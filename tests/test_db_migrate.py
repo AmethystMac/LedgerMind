@@ -146,6 +146,13 @@ EXPECTED_COLUMNS: dict[str, dict[str, str]] = {
         "status": "TEXT",
         "created_at": "TEXT",
     },
+    "fx_rates": {
+        "id": "INTEGER",
+        "fetched_at": "TEXT",
+        "usdt_inr_rate": "TEXT",
+        "source": "TEXT",
+        "source_updated_at": "TEXT",
+    },
     "job_runs": {
         "id": "INTEGER",
         "job": "TEXT",
@@ -271,6 +278,12 @@ VALID_ROWS: dict[str, dict[str, Any]] = {
         "notion_page_id": "page-1",
         "status": "ok",
         "created_at": NOW,
+    },
+    "fx_rates": {
+        "fetched_at": NOW,
+        "usdt_inr_rate": "92.9",
+        "source": "coingecko",
+        "source_updated_at": NOW,
     },
     "job_runs": {
         "job": "heartbeat",
@@ -571,6 +584,32 @@ V1_POOL_COLUMNS = frozenset(
 )
 
 
+# --- version 3: saved USDT→INR rates ---------------------------------------------------
+
+
+def test_version_3_is_the_latest() -> None:
+    assert LATEST_VERSION == 3
+
+
+def test_upgrading_from_version_2_keeps_tokens_and_pools_and_adds_fx_rates(
+    db_path: Path,
+) -> None:
+    conn = connect(db_path)
+    try:
+        migrate(conn, load_migrations()[:2])
+        insert(conn, "tokens")
+        insert(conn, "pools")
+        assert "fx_rates" not in table_names(conn)
+
+        result = migrate(conn)
+
+        assert (result.before, result.after) == (2, 3)
+        assert conn.execute("SELECT pool_address, active FROM pools").fetchall() == [("pool-1", 1)]
+        assert conn.execute("SELECT count(*) FROM fx_rates").fetchone() == (0,)
+    finally:
+        conn.close()
+
+
 # --- constraints -----------------------------------------------------------------------
 
 
@@ -641,6 +680,12 @@ def test_wrong_type_is_rejected(db: sqlite3.Connection) -> None:
 def test_order_requires_tax_ledger_fields(parents_db: sqlite3.Connection, column: str) -> None:
     with pytest.raises(sqlite3.IntegrityError, match="NOT NULL"):
         insert(parents_db, "orders", **{column: None})
+
+
+@pytest.mark.parametrize("column", ["fetched_at", "usdt_inr_rate", "source"])
+def test_fx_rate_requires_its_time_rate_and_source(db: sqlite3.Connection, column: str) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="NOT NULL"):
+        insert(db, "fx_rates", **{column: None})
 
 
 def test_foreign_keys_are_enforced(parents_db: sqlite3.Connection) -> None:

@@ -20,6 +20,7 @@ uv run python -m ledgermind status               # mode, last heartbeat, last ru
 uv run python -m ledgermind market               # live Binance check: bid/ask, min order
 uv run python -m ledgermind map-tokens           # match coins to contracts (read-only key)
 uv run python -m ledgermind find-pools           # find each coin's biggest DEX pools (~5 min)
+uv run python -m ledgermind fx                   # USDT to rupee rate from CoinGecko (no key)
 uv run pytest                                    # run the tests (offline)
 uv run ruff check && uv run ruff format --check  # lint + format check
 uv run ruff format                               # apply formatting

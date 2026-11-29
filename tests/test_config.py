@@ -8,8 +8,12 @@ import pytest
 from ledgermind.config import (
     AppConfig,
     BinanceSettings,
+    CoinGeckoRetrySettings,
+    CoinGeckoSettings,
     ConfigError,
     DoNotEditSettings,
+    FxLimitSettings,
+    FxSettings,
     GeckoTerminalRetrySettings,
     GeckoTerminalSettings,
     LoggingSettings,
@@ -523,6 +527,122 @@ def test_unknown_do_not_edit_key_is_rejected(tmp_path: Path) -> None:
         load(tmp_path, "[do_not_edit.geckoterminal]\nretry_wait_seconds = [1]\n")
 
     assert "do_not_edit.geckoterminal.retry_wait_seconds" in str(excinfo.value)
+
+
+# --- coingecko and fx sections (USDT→INR rate) ----------------------------------------
+
+
+def test_coingecko_and_fx_defaults(tmp_path: Path) -> None:
+    settings = load(tmp_path, "").settings
+
+    assert settings.coingecko == CoinGeckoSettings()
+    assert settings.coingecko.base_url == "https://api.coingecko.com/api/v3"
+    assert settings.coingecko.timeout_seconds == 10
+    assert settings.fx == FxSettings()
+    assert settings.fx.refresh_minutes == 30
+    assert settings.fx.max_fallback_age_hours == 24
+    assert settings.do_not_edit.coingecko == CoinGeckoRetrySettings()
+    assert settings.do_not_edit.coingecko.retry_waits_seconds == (30, 30)
+    assert settings.do_not_edit.fx == FxLimitSettings()
+    assert settings.do_not_edit.fx.min_usdt_inr == Decimal(50)
+    assert settings.do_not_edit.fx.max_usdt_inr == Decimal(200)
+
+
+def test_coingecko_and_fx_sections_load(tmp_path: Path) -> None:
+    settings = load(
+        tmp_path,
+        '[coingecko]\nbase_url = "https://cg.example.com/api/v3/"\ntimeout_seconds = 3\n'
+        "[fx]\nrefresh_minutes = 60\nmax_fallback_age_hours = 12\n"
+        "[do_not_edit.coingecko]\nretry_waits_seconds = [15]\n"
+        "[do_not_edit.fx]\nmin_usdt_inr = 70.5\nmax_usdt_inr = 120\n",
+    ).settings
+
+    assert settings.coingecko.base_url == "https://cg.example.com/api/v3"
+    assert settings.coingecko.timeout_seconds == 3
+    assert settings.fx.refresh_minutes == 60
+    assert settings.fx.max_fallback_age_hours == 12
+    assert settings.do_not_edit.coingecko.retry_waits_seconds == (15,)
+    assert settings.do_not_edit.fx.min_usdt_inr == Decimal("70.5")
+    assert settings.do_not_edit.fx.max_usdt_inr == Decimal(120)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://api.coingecko.com/api/v3", "api.coingecko.com", "", "https://x.com/?a=1"]
+)
+def test_coingecko_base_url_must_be_https(tmp_path: Path, url: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f'[coingecko]\nbase_url = "{url}"\n')
+
+    assert "coingecko.base_url" in str(excinfo.value)
+
+
+def test_coingecko_base_url_may_be_plain_http_on_this_machine() -> None:
+    url = "http://127.0.0.1:8080/api/v3"
+
+    assert CoinGeckoSettings(base_url=url).base_url == url
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 61])
+def test_coingecko_timeout_out_of_range_is_rejected(tmp_path: Path, seconds: int) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[coingecko]\ntimeout_seconds = {seconds}\n")
+
+    assert "coingecko.timeout_seconds" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("minutes", [5, 1440])
+def test_fx_refresh_limits_are_accepted(tmp_path: Path, minutes: int) -> None:
+    assert load(tmp_path, f"[fx]\nrefresh_minutes = {minutes}\n").settings.fx.refresh_minutes == (
+        minutes
+    )
+
+
+@pytest.mark.parametrize("minutes", ["4", "0", "1441", "30.5", '"30"'])
+def test_fx_refresh_out_of_range_is_rejected(tmp_path: Path, minutes: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[fx]\nrefresh_minutes = {minutes}\n")
+
+    assert "fx.refresh_minutes" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("hours", [1, 168])
+def test_fx_fallback_age_limits_are_accepted(tmp_path: Path, hours: int) -> None:
+    config = load(tmp_path, f"[fx]\nmax_fallback_age_hours = {hours}\n")
+
+    assert config.settings.fx.max_fallback_age_hours == hours
+
+
+@pytest.mark.parametrize("hours", ["0", "-1", "169", "1.5"])
+def test_fx_fallback_age_out_of_range_is_rejected(tmp_path: Path, hours: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[fx]\nmax_fallback_age_hours = {hours}\n")
+
+    assert "fx.max_fallback_age_hours" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("waits", ["[0]", "[601]", "[1, 2, 3, 4, 5, 6]"])
+def test_bad_coingecko_retry_waits_are_rejected(tmp_path: Path, waits: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[do_not_edit.coingecko]\nretry_waits_seconds = {waits}\n")
+
+    assert "do_not_edit.coingecko.retry_waits_seconds" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("low", "high"), [("100", "100"), ("120", "80"), ("0", "200"), ("-5", "200"), ("nan", "200")]
+)
+def test_bad_sane_fx_range_is_rejected(tmp_path: Path, low: str, high: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[do_not_edit.fx]\nmin_usdt_inr = {low}\nmax_usdt_inr = {high}\n")
+
+    assert "do_not_edit.fx" in str(excinfo.value)
+
+
+def test_unknown_fx_key_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, "[fx]\nrefresh_mins = 30\n")
+
+    assert "fx.refresh_mins" in str(excinfo.value)
 
 
 # --- committed templates stay in sync with the code ------------------------------------

@@ -15,9 +15,17 @@ import tomllib
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ledgermind.universe.networks import DEFAULT_CHAINS, SUPPORTED_CHAINS
@@ -127,14 +135,42 @@ class GeckoTerminalSettings(BaseModel):
         return url
 
 
-class GeckoTerminalRetrySettings(BaseModel):
-    """``[do_not_edit.geckoterminal]``: how GeckoTerminal calls are retried."""
+class CoinGeckoSettings(BaseModel):
+    """The ``[coingecko]`` section: CoinGecko's free API, keyless (the USDT→INR rate)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    # Seconds to wait before each retry after a 429 (GeckoTerminal sends no Retry-After), a 5xx
-    # or a timeout; one retry per entry. Empty means no retries.
-    retry_waits_seconds: tuple[float, ...] = Field(default=(30, 60, 120), max_length=5)
+    base_url: str = "https://api.coingecko.com/api/v3"
+    timeout_seconds: float = Field(default=10, gt=0, le=60)
+
+    @field_validator("base_url")
+    @classmethod
+    def _check_base_url(cls, value: str) -> str:
+        url = value.rstrip("/")
+        if not _BASE_URL_WITH_PATH_PATTERN.fullmatch(url):
+            raise ValueError(
+                "must be an https:// address with no query, like https://api.coingecko.com/api/v3"
+            )
+        return url
+
+
+class FxSettings(BaseModel):
+    """The ``[fx]`` section: the USDT→INR rate used for the pot, the tax ledger and the report."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # How often the rate is fetched; a saved rate younger than this is used without a call.
+    refresh_minutes: int = Field(default=30, ge=5, le=1440, strict=True)
+    # When CoinGecko can't be reached, the last saved rate is used for at most this long.
+    max_fallback_age_hours: int = Field(default=24, ge=1, le=168, strict=True)
+
+
+class _RetryWaits(BaseModel):
+    """Seconds to wait before each retry; one retry per entry, empty means no retries."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    retry_waits_seconds: tuple[float, ...] = Field(default=(), max_length=5)
 
     @field_validator("retry_waits_seconds")
     @classmethod
@@ -147,12 +183,47 @@ class GeckoTerminalRetrySettings(BaseModel):
         return value
 
 
+class GeckoTerminalRetrySettings(_RetryWaits):
+    """``[do_not_edit.geckoterminal]``: how GeckoTerminal calls are retried.
+
+    After a 429 (GeckoTerminal sends no Retry-After), a 5xx or a timeout.
+    """
+
+    retry_waits_seconds: tuple[float, ...] = Field(default=(30, 60, 120), max_length=5)
+
+
+class CoinGeckoRetrySettings(_RetryWaits):
+    """``[do_not_edit.coingecko]``: how CoinGecko calls are retried (429, 5xx, timeout)."""
+
+    retry_waits_seconds: tuple[float, ...] = Field(default=(30, 30), max_length=5)
+
+
+class FxLimitSettings(BaseModel):
+    """``[do_not_edit.fx]``: a rate outside this range is a broken reply, never saved or used."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    min_usdt_inr: Decimal = Field(default=Decimal(50), gt=0, allow_inf_nan=False)
+    max_usdt_inr: Decimal = Field(default=Decimal(200), gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> Self:
+        if self.min_usdt_inr >= self.max_usdt_inr:
+            raise ValueError(
+                f"min_usdt_inr ({self.min_usdt_inr}) must be below max_usdt_inr "
+                f"({self.max_usdt_inr})"
+            )
+        return self
+
+
 class DoNotEditSettings(BaseModel):
     """The ``[do_not_edit]`` section: internal tuning that is easy to get wrong."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     geckoterminal: GeckoTerminalRetrySettings = Field(default_factory=GeckoTerminalRetrySettings)
+    coingecko: CoinGeckoRetrySettings = Field(default_factory=CoinGeckoRetrySettings)
+    fx: FxLimitSettings = Field(default_factory=FxLimitSettings)
 
 
 class Settings(BaseModel):
@@ -165,6 +236,8 @@ class Settings(BaseModel):
     binance: BinanceSettings = Field(default_factory=BinanceSettings)
     universe: UniverseSettings = Field(default_factory=UniverseSettings)
     geckoterminal: GeckoTerminalSettings = Field(default_factory=GeckoTerminalSettings)
+    coingecko: CoinGeckoSettings = Field(default_factory=CoinGeckoSettings)
+    fx: FxSettings = Field(default_factory=FxSettings)
     do_not_edit: DoNotEditSettings = Field(default_factory=DoNotEditSettings)
 
 

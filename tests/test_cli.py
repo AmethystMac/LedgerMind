@@ -1,4 +1,4 @@
-"""The command line: ``python -m ledgermind run | status | market | map-tokens | find-pools``."""
+"""The command line: ``run``, ``status``, ``market``, ``map-tokens``, ``find-pools`` and ``fx``."""
 
 import logging
 import signal
@@ -156,7 +156,7 @@ def test_status_without_database_exits_1_with_message(
     assert not paths["db_path"].exists()
 
 
-@pytest.mark.parametrize("command", ["run", "status", "market", "find-pools"])
+@pytest.mark.parametrize("command", ["run", "status", "market", "find-pools", "fx"])
 def test_bad_config_exits_with_message(paths: dict[str, Path], command: str) -> None:
     paths["config_path"].write_text('mode = "yolo"\n', encoding="utf-8")
 
@@ -582,6 +582,91 @@ def test_find_pools_logs_to_the_console_only(
     assert not pool_paths["log_dir"].exists()
 
 
+# --- fx --------------------------------------------------------------------------------
+
+FX_PATH = "/api/v3/simple/price"
+
+
+@pytest.fixture
+def fx_paths(paths: dict[str, Path], fake_binance: FakeBinance) -> dict[str, Path]:
+    """Config pointing CoinGecko at the fake server (it serves any path), with no retries."""
+    paths["config_path"].write_text(
+        'mode = "paper"\n'
+        f'[coingecko]\nbase_url = "{fake_binance.base_url}/api/v3"\n'
+        "[do_not_edit.coingecko]\nretry_waits_seconds = []\n",
+        encoding="utf-8",
+    )
+    return paths
+
+
+def fx_rows(db_path: Path) -> list[tuple[str, str]]:
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute("SELECT fetched_at, usdt_inr_rate FROM fx_rates ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+
+def test_fx_prints_the_live_rate_and_saves_it(
+    fx_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_binance.reply(FX_PATH, fixture="coingecko/simple_price_tether_inr.json")
+
+    code = main(["fx"], **fx_paths)
+
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "92.9" in out
+    assert "live" in out
+    assert [rate for _, rate in fx_rows(fx_paths["db_path"])] == ["92.9"]
+    [request] = fake_binance.requests_to(FX_PATH)
+    assert request.query == {
+        "ids": "tether",
+        "vs_currencies": "inr",
+        "include_last_updated_at": "true",
+    }
+
+
+def test_fx_when_coingecko_fails_shows_the_last_known_rate(
+    fx_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_binance.reply(FX_PATH, fixture="coingecko/simple_price_tether_inr.json")
+    assert main(["fx"], **fx_paths) == 0
+    capsys.readouterr()
+    fake_binance.reply(FX_PATH, raw="<html>bad gateway</html>", status=502)
+
+    code = main(["fx"], **fx_paths)
+
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "92.9" in captured.out
+    assert "last-known" in captured.out
+    assert "502" in captured.err  # the warning on the console
+    assert len(fx_rows(fx_paths["db_path"])) == 1
+
+
+def test_fx_with_no_rate_at_all_exits_1_with_message(
+    fx_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_binance.reply(FX_PATH, raw="<html>bad gateway</html>", status=502)
+
+    code = main(["fx"], **fx_paths)
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "FX error" in err
+    assert "no rate has been saved yet" in err
+    assert "Traceback" not in err
+
+
+def test_fx_logs_to_the_console_only(fx_paths: dict[str, Path], fake_binance: FakeBinance) -> None:
+    fake_binance.reply(FX_PATH, fixture="coingecko/simple_price_tether_inr.json")
+
+    assert main(["fx"], **fx_paths) == 0
+
+    assert not fx_paths["log_dir"].exists()
+
+
 # --- the real processes, end to end ----------------------------------------------------
 
 
@@ -616,12 +701,14 @@ def ledgermind(*args: str) -> list[str]:
 
 @POSIX_ONLY
 def test_status_works_while_run_is_running(tmp_path: Path, closed_port_url: str) -> None:
-    # Binance and GeckoTerminal lead nowhere, so the universe job run at start stays offline.
+    # The API addresses lead nowhere, so the jobs run at start stay offline.
     (tmp_path / "config.toml").write_text(
         'mode = "paper"\n'
         f'[binance]\nbase_url = "{closed_port_url}"\n'
         f'[geckoterminal]\nbase_url = "{closed_port_url}/api/v2"\n'
-        "[do_not_edit.geckoterminal]\nretry_waits_seconds = []\n",
+        f'[coingecko]\nbase_url = "{closed_port_url}/api/v3"\n'
+        "[do_not_edit.geckoterminal]\nretry_waits_seconds = []\n"
+        "[do_not_edit.coingecko]\nretry_waits_seconds = []\n",
         encoding="utf-8",
     )
     db_path = tmp_path / "data" / "ledgermind.db"

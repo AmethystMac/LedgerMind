@@ -1,4 +1,4 @@
-"""The command line: ``python -m ledgermind run | status | market | map-tokens | find-pools``.
+"""The command line: ``python -m ledgermind run | status | market | map-tokens | find-pools | fx``.
 
 - ``run`` starts the bot (scheduler and all jobs) until Ctrl+C or SIGTERM.
 - ``status`` prints the mode, the database path, the last heartbeat and the last run of each
@@ -13,6 +13,9 @@
 - ``find-pools`` asks GeckoTerminal for each saved token's biggest DEX pools, saves the ones to
   watch in the ``pools`` table and prints a summary. It runs at GeckoTerminal's slow free rate
   (about 5 minutes for every token with one pool each) and logs to the console only.
+- ``fx`` fetches the USDT→INR rate from CoinGecko (no key needed), saves it like the bot's ``fx``
+  job does and prints it. If CoinGecko can't be reached it prints the last saved rate instead
+  (up to ``[fx] max_fallback_age_hours`` old) and says so. It logs to the console only.
 
 Run them from the project folder: ``config.toml``, ``.env``, ``data/`` and ``logs/`` are found
 relative to it.
@@ -60,6 +63,8 @@ def main(
         return _map_tokens(config_path, env_path, db_path)
     if args.command == "find-pools":
         return _find_pools(config_path, env_path, db_path)
+    if args.command == "fx":
+        return _fx(config_path, env_path, db_path)
     parser.print_help(sys.stderr)
     return 2
 
@@ -91,6 +96,7 @@ def _parser() -> argparse.ArgumentParser:
         "find-pools",
         help="find each saved token's biggest DEX pools on GeckoTerminal and save them (slow)",
     )
+    commands.add_parser("fx", help="fetch, save and show the USDT to rupee rate from CoinGecko")
     return parser
 
 
@@ -183,4 +189,38 @@ def _find_pools(config_path: Path, env_path: Path, db_path: Path) -> int:
         print(summary, file=sys.stderr)
         return 1
     print(summary)
+    return 0
+
+
+def _fx(config_path: Path, env_path: Path, db_path: Path) -> int:
+    config = load_config_or_exit(config_path, env_path)
+    settings = config.settings
+    setup_logging(settings.logging, None)  # console only: never touch the log file
+    from ledgermind.sources.fx import (
+        CoinGecko,
+        FxRate,
+        FxUnavailableError,
+        current_usdt_inr,
+        format_rate,
+    )
+
+    async def fetch() -> FxRate:
+        async with CoinGecko(settings.coingecko, settings.do_not_edit.coingecko) as coingecko:
+            return await current_usdt_inr(
+                conn, coingecko, settings.fx, settings.do_not_edit.fx, force_refresh=True
+            )
+
+    try:
+        conn = open_database(db_path)
+    except MigrationError as exc:
+        print(f"Database error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        rate = asyncio.run(fetch())
+    except FxUnavailableError as exc:
+        print(f"FX error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    print(format_rate(rate, utc_now()))
     return 0

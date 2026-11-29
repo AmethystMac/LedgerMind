@@ -1,4 +1,4 @@
-"""Query helpers: job_runs (open, finish, close what a crash left open), tokens and pools."""
+"""Query helpers: job_runs (open, finish, close what a crash left open), tokens, pools, FX rates."""
 
 import re
 import sqlite3
@@ -12,6 +12,7 @@ import pytest
 from ledgermind.db.migrate import open_database
 from ledgermind.db.repo import (
     INTERRUPTED_ERROR_TEXT,
+    FxRateRow,
     JobRun,
     TokenRow,
     active_tokens,
@@ -22,7 +23,9 @@ from ledgermind.db.repo import (
     deactivate_tokens,
     finish_job_run,
     from_db_time,
+    insert_fx_rate,
     last_successful_job_run,
+    latest_fx_rate,
     latest_job_runs,
     start_job_run,
     to_db_time,
@@ -572,3 +575,56 @@ def test_deactivate_pools_of_inactive_tokens_with_all_active_changes_nothing(
 
     assert deactivate_pools_of_inactive_tokens(db, updated_at=T1) == 0
     assert pools(db)[0]["active"] == 1
+
+
+# --- fx_rates: insert_fx_rate and latest_fx_rate ---------------------------------------
+
+
+def add_rate(conn: sqlite3.Connection, rate: str, fetched_at: datetime) -> None:
+    insert_fx_rate(
+        conn,
+        usdt_inr_rate=Decimal(rate),
+        fetched_at=fetched_at,
+        source="coingecko",
+        source_updated_at=None,
+    )
+
+
+def test_latest_fx_rate_with_nothing_saved_is_none(db: sqlite3.Connection) -> None:
+    assert latest_fx_rate(db) is None
+
+
+def test_insert_fx_rate_stores_exact_text_and_reads_back(db: sqlite3.Connection) -> None:
+    insert_fx_rate(
+        db,
+        usdt_inr_rate=Decimal("92.90"),
+        fetched_at=T1,
+        source="coingecko",
+        source_updated_at=T0,
+    )
+
+    assert db.execute(
+        "SELECT fetched_at, usdt_inr_rate, source, source_updated_at FROM fx_rates"
+    ).fetchall() == [(to_db_time(T1), "92.90", "coingecko", to_db_time(T0))]
+    assert latest_fx_rate(db) == FxRateRow(
+        usdt_inr_rate=Decimal("92.90"), fetched_at=T1, source_updated_at=T0
+    )
+
+
+def test_latest_fx_rate_is_the_most_recently_fetched(db: sqlite3.Connection) -> None:
+    add_rate(db, "91", T1)
+    add_rate(db, "90", T0)  # saved later, but fetched earlier
+
+    latest = latest_fx_rate(db)
+
+    assert latest is not None
+    assert latest.usdt_inr_rate == Decimal("91")
+    assert latest.fetched_at == T1
+    assert latest.source_updated_at is None
+
+
+def test_insert_fx_rate_rejects_a_naive_time(db: sqlite3.Connection) -> None:
+    with pytest.raises(ValueError, match="timezone-aware"):
+        add_rate(db, "92.9", datetime(2026, 11, 9, 10, 0))  # noqa: DTZ001
+
+    assert latest_fx_rate(db) is None

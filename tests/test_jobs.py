@@ -13,6 +13,7 @@ from ledgermind.db.migrate import open_database
 from ledgermind.jobs import (
     CANCELLED_ERROR_TEXT,
     MAX_ERROR_TEXT_CHARS,
+    JobError,
     heartbeat,
     run_recorded,
 )
@@ -142,6 +143,35 @@ def test_exception_is_logged_once_with_traceback(
     assert "collector" in record.getMessage()
     assert "boom" in record.getMessage()
     assert record.exc_info is not None
+
+
+def test_an_expected_failure_is_recorded_with_its_message(db: sqlite3.Connection) -> None:
+    async def job() -> int:
+        raise JobError("Binance is down (HTTP 503)")
+
+    asyncio.run(run_recorded(db, "universe", job))  # must not raise
+
+    [row] = runs(db)
+    assert row["ok"] == 0
+    assert row["error_text"] == "Binance is down (HTTP 503)"
+    assert row["finished_at"] is not None
+
+
+def test_an_expected_failure_is_logged_once_without_traceback(
+    db: sqlite3.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ledgermind.jobs")
+
+    async def job() -> int:
+        raise JobError("Binance is down (HTTP 503)")
+
+    asyncio.run(run_recorded(db, "universe", job))
+
+    [record] = job_records(caplog)
+    assert record.levelno == logging.ERROR
+    assert "universe" in record.getMessage()
+    assert "Binance is down (HTTP 503)" in record.getMessage()
+    assert record.exc_info is None
 
 
 def test_next_run_after_a_failure_still_works(db: sqlite3.Connection) -> None:

@@ -1,0 +1,393 @@
+{
+  "data": [
+    {
+      "id": "bsc_0x7130d2a12b9bcbfae4f2634d864a1ee1ce3ead9c",
+      "type": "token",
+      "attributes": {
+        "address": "0x7130d2a12b9bcbfae4f2634d864a1ee1ce3ead9c",
+        "name": "BTCB Token",
+        "symbol": "BTCB",
+        "decimals": 18,
+        "image_url": "https://coin-images.coingecko.com/coins/images/14108/large/Binance-bitcoin.png?1696513829",
+        "coingecko_coin_id": "binance-bitcoin",
+        "total_supply": "65300969964784133902393.0",
+        "normalized_total_supply": "65300.9699647841",
+        "price_usd": "59975.7701083841",
+        "fdv_usd": "3916051580.09081",
+        "total_reserve_in_usd": "49116390.23393200302299010876721937072590323857591540439667054275252120201350829074097853603714109601831572040703972884823237616532105828",
+        "volume_usd": {
+          "h24": "53571042.1364442"
+        },
+        "market_cap_usd": "0.0"
+      },
+      "relationships": {
+        "top_pools": {
+          "data": [
+            {
+              "id": "bsc_0x46cf1cf8c69595804ba91dfdd8d6b960c9b0a7c4",
+              "type": "pool"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bsc_0x2170ed0880ac9a755fd29b2688956bd959f933f8",
+      "type": "token",
+      "attributes": {
+        "address": "0x2170ed0880ac9a755fd29b2688956bd959f933f8",
+        "name": "Ethereum Token",
+        "symbol": "ETH",
+        "decimals": 18,
+        "image_url": "https://coin-images.coingecko.com/coins/images/39580/large/weth.png?1723006716",
+        "coingecko_coin_id": "binance-peg-weth",
+        "total_supply": "504999999958700045164475.0",
+        "normalized_total_supply": "504999.9999587",
+        "price_usd": "1658.9042312149",
+        "fdv_usd": "837719902.221866",
+        "total_reserve_in_usd": "19932342.523382030110313340830121618302542135172610876177813964832726456011272097091425989311800380110710820704605044",
+        "volume_usd": {
+          "h24": "16137317.1117806"
+        },
+        "market_cap_usd": "1003637059.81672"
+      },
+      "relationships": {
+        "top_pools": {
+          "data": [
+            {
+              "id": "bsc_0xd0e226f674bbf064f54ab47f42473ff80db98cba",
+              "type": "pool"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bsc_0xbf5140a22578168fd562dccf235e5d43a02ce9b1",
+      "type": "token",
+      "attributes": {
+        "address": "0xbf5140a22578168fd562dccf235e5d43a02ce9b1",
+        "name": "Uniswap",
+        "symbol": "UNI",
+        "decimals": 18,
+        "image_url": "https://coin-images.coingecko.com/coins/images/12504/large/uniswap-logo.png?1720676669",
+        "coingecko_coin_id": null,
+        "total_supply": "6759999999999999999999999.0",
+        "normalized_total_supply": "6760000.0",
+        "price_usd": "4.6926663238",
+        "fdv_usd": "31722324.2263188",
+        "total_reserve_in_usd": "1192604.6543538676116017421904856113662425998918858932330394063411118477005374981838051498209560562912300738228796",
+        "volume_usd": {
+          "h24": "279556.495774455"
+        },
+        "market_cap_usd": "2851967469.6807"
+      },
+      "relationships": {
+        "top_pools": {
+          "data": [
+            {
+              "id": "bsc_0x913a4ed1636c474e6451b5e9249d94046a24bb33",
+              "type": "pool"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "included": [
+    {
+      "id": "bsc_0x46cf1cf8c69595804ba91dfdd8d6b960c9b0a7c4",
+      "type": "pool",
+      "attributes": {
+        "base_token_price_usd": "1.00100415128477",
+        "base_token_price_native_currency": "0.00181456385622182",
+        "quote_token_price_usd": "59975.7701083841",
+        "quote_token_price_native_currency": "108.720692664523",
+        "base_token_price_quote_token": "0.00001669014253",
+        "quote_token_price_base_token": "59915.6057758667",
+        "address": "0x46cf1cf8c69595804ba91dfdd8d6b960c9b0a7c4",
+        "name": "USDT / BTCB 0.05%",
+        "pool_created_at": "2025-11-14T03:55:59Z",
+        "fdv_usd": "3916051580.09081",
+        "market_cap_usd": "0.0",
+        "price_change_percentage": {
+          "m5": "0.04",
+          "m15": "0.05",
+          "m30": "0.08",
+          "h1": "0.19",
+          "h6": "2.35",
+          "h24": "0.83"
+        },
+        "transactions": {
+          "m5": {
+            "buys": 6,
+            "sells": 13,
+            "buyers": 6,
+            "sellers": 9,
+            "unique_traders": 15
+          },
+          "m15": {
+            "buys": 56,
+            "sells": 51,
+            "buyers": 30,
+            "sellers": 38,
+            "unique_traders": 66
+          },
+          "m30": {
+            "buys": 92,
+            "sells": 84,
+            "buyers": 48,
+            "sellers": 54,
+            "unique_traders": 94
+          },
+          "h1": {
+            "buys": 224,
+            "sells": 179,
+            "buyers": 115,
+            "sellers": 104,
+            "unique_traders": 187
+          },
+          "h6": {
+            "buys": 2108,
+            "sells": 1749,
+            "buyers": 626,
+            "sellers": 444,
+            "unique_traders": 898
+          },
+          "h24": {
+            "buys": 5049,
+            "sells": 3780,
+            "buyers": 1372,
+            "sellers": 781,
+            "unique_traders": 1801
+          }
+        },
+        "volume_usd": {
+          "m5": "7009.6228071555",
+          "m15": "75046.5954215916",
+          "m30": "183373.361040385",
+          "h1": "508225.443020707",
+          "h6": "8770024.60685346",
+          "h24": "16108545.9342219"
+        },
+        "reserve_in_usd": "18755212.7261"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "bsc_0x55d398326f99059ff775485246999027b3197955",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "bsc_0x7130d2a12b9bcbfae4f2634d864a1ee1ce3ead9c",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "pancakeswap-v3-bsc",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "bsc_0xd0e226f674bbf064f54ab47f42473ff80db98cba",
+      "type": "pool",
+      "attributes": {
+        "base_token_price_usd": "1658.90423121493",
+        "base_token_price_native_currency": "3.00712462800455",
+        "quote_token_price_usd": "551.62",
+        "quote_token_price_native_currency": "1.0",
+        "base_token_price_quote_token": "3.007124628",
+        "quote_token_price_base_token": "0.3325435836",
+        "address": "0xd0e226f674bbf064f54ab47f42473ff80db98cba",
+        "name": "ETH / WBNB 0.05%",
+        "pool_created_at": "2025-11-14T06:46:14Z",
+        "fdv_usd": "837719902.221851",
+        "market_cap_usd": "1003637059.8167",
+        "price_change_percentage": {
+          "m5": "-0.042",
+          "m15": "-0.047",
+          "m30": "-0.059",
+          "h1": "0.142",
+          "h6": "2.762",
+          "h24": "0.561"
+        },
+        "transactions": {
+          "m5": {
+            "buys": 2,
+            "sells": 0,
+            "buyers": 2,
+            "sellers": 0,
+            "unique_traders": 2
+          },
+          "m15": {
+            "buys": 2,
+            "sells": 12,
+            "buyers": 2,
+            "sellers": 11,
+            "unique_traders": 12
+          },
+          "m30": {
+            "buys": 7,
+            "sells": 16,
+            "buyers": 7,
+            "sellers": 13,
+            "unique_traders": 19
+          },
+          "h1": {
+            "buys": 34,
+            "sells": 24,
+            "buyers": 31,
+            "sellers": 21,
+            "unique_traders": 46
+          },
+          "h6": {
+            "buys": 520,
+            "sells": 459,
+            "buyers": 209,
+            "sellers": 225,
+            "unique_traders": 356
+          },
+          "h24": {
+            "buys": 1159,
+            "sells": 1192,
+            "buyers": 341,
+            "sellers": 424,
+            "unique_traders": 651
+          }
+        },
+        "volume_usd": {
+          "m5": "1572.1835213029",
+          "m15": "8189.0299335508",
+          "m30": "14385.7254144493",
+          "h1": "41427.3528031968",
+          "h6": "1661398.50811991",
+          "h24": "4038463.63333993"
+        },
+        "reserve_in_usd": "3984562.5856"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "bsc_0x2170ed0880ac9a755fd29b2688956bd959f933f8",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "bsc_0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "pancakeswap-v3-bsc",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "bsc_0x913a4ed1636c474e6451b5e9249d94046a24bb33",
+      "type": "pool",
+      "attributes": {
+        "base_token_price_usd": "4.69266632381733",
+        "base_token_price_native_currency": "0.00855270655487488",
+        "quote_token_price_usd": "551.91",
+        "quote_token_price_native_currency": "1.0",
+        "base_token_price_quote_token": "0.008552706555",
+        "quote_token_price_base_token": "116.922051936",
+        "address": "0x913a4ed1636c474e6451b5e9249d94046a24bb33",
+        "name": "UNI / WBNB 0.3%",
+        "pool_created_at": "2023-03-25T20:28:27Z",
+        "fdv_usd": "31722324.2262017",
+        "market_cap_usd": "2851967469.67016",
+        "price_change_percentage": {
+          "m5": "0",
+          "m15": "0",
+          "m30": "0",
+          "h1": "-0.456",
+          "h6": "3.24",
+          "h24": "0.512"
+        },
+        "transactions": {
+          "m5": {
+            "buys": 0,
+            "sells": 1,
+            "buyers": 0,
+            "sellers": 1,
+            "unique_traders": 1
+          },
+          "m15": {
+            "buys": 0,
+            "sells": 1,
+            "buyers": 0,
+            "sellers": 1,
+            "unique_traders": 1
+          },
+          "m30": {
+            "buys": 0,
+            "sells": 1,
+            "buyers": 0,
+            "sellers": 1,
+            "unique_traders": 1
+          },
+          "h1": {
+            "buys": 10,
+            "sells": 1,
+            "buyers": 6,
+            "sellers": 1,
+            "unique_traders": 7
+          },
+          "h6": {
+            "buys": 143,
+            "sells": 44,
+            "buyers": 65,
+            "sellers": 21,
+            "unique_traders": 78
+          },
+          "h24": {
+            "buys": 274,
+            "sells": 222,
+            "buyers": 119,
+            "sellers": 96,
+            "unique_traders": 190
+          }
+        },
+        "volume_usd": {
+          "m5": "108.3431424026",
+          "m15": "108.3431424026",
+          "m30": "108.3431424026",
+          "h1": "3552.8315909057",
+          "h6": "66414.7668457923",
+          "h24": "161303.8204308"
+        },
+        "reserve_in_usd": "329759.3261"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "bsc_0xbf5140a22578168fd562dccf235e5d43a02ce9b1",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "bsc_0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "uniswap-bsc",
+            "type": "dex"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -13,6 +13,7 @@ from ledgermind.db.migrate import (
     LATEST_VERSION,
     MigrationError,
     connect,
+    load_migrations,
     migrate,
     open_database,
 )
@@ -40,6 +41,8 @@ EXPECTED_COLUMNS: dict[str, dict[str, str]] = {
         "liquidity_usd": "TEXT",
         "last_polled_at": "TEXT",
         "last_trade_cursor": "TEXT",
+        "active": "INTEGER",
+        "updated_at": "TEXT",
     },
     "onchain_trades": {
         "id": "INTEGER",
@@ -142,6 +145,13 @@ EXPECTED_COLUMNS: dict[str, dict[str, str]] = {
         "notion_page_id": "TEXT",
         "status": "TEXT",
         "created_at": "TEXT",
+    },
+    "fx_rates": {
+        "id": "INTEGER",
+        "fetched_at": "TEXT",
+        "usdt_inr_rate": "TEXT",
+        "source": "TEXT",
+        "source_updated_at": "TEXT",
     },
     "job_runs": {
         "id": "INTEGER",
@@ -268,6 +278,12 @@ VALID_ROWS: dict[str, dict[str, Any]] = {
         "notion_page_id": "page-1",
         "status": "ok",
         "created_at": NOW,
+    },
+    "fx_rates": {
+        "fetched_at": NOW,
+        "usdt_inr_rate": "92.9",
+        "source": "coingecko",
+        "source_updated_at": NOW,
     },
     "job_runs": {
         "job": "heartbeat",
@@ -534,6 +550,66 @@ END;
         conn.close()
 
 
+# --- version 2: pools get an on/off switch ---------------------------------------------
+
+
+def test_a_new_pool_is_active_with_no_update_time(parents_db: sqlite3.Connection) -> None:
+    assert parents_db.execute("SELECT active, updated_at FROM pools").fetchall() == [(1, None)]
+
+
+def test_upgrading_from_version_1_keeps_pools_and_marks_them_active(db_path: Path) -> None:
+    conn = connect(db_path)
+    try:
+        migrate(conn, load_migrations()[:1])
+        insert(conn, "tokens")
+        version_1_pool = {k: v for k, v in VALID_ROWS["pools"].items() if k in V1_POOL_COLUMNS}
+        conn.execute(
+            f"INSERT INTO pools ({', '.join(version_1_pool)}) "
+            f"VALUES ({', '.join('?' for _ in version_1_pool)})",
+            tuple(version_1_pool.values()),
+        )
+
+        result = migrate(conn)
+
+        assert (result.before, result.after) == (1, LATEST_VERSION)
+        assert conn.execute(
+            "SELECT pool_address, liquidity_usd, active, updated_at FROM pools"
+        ).fetchall() == [("pool-1", "250000.50", 1, None)]
+    finally:
+        conn.close()
+
+
+V1_POOL_COLUMNS = frozenset(
+    {"token_id", "chain", "pool_address", "dex", "liquidity_usd", "last_polled_at"}
+)
+
+
+# --- version 3: saved USDT→INR rates ---------------------------------------------------
+
+
+def test_version_3_is_the_latest() -> None:
+    assert LATEST_VERSION == 3
+
+
+def test_upgrading_from_version_2_keeps_tokens_and_pools_and_adds_fx_rates(
+    db_path: Path,
+) -> None:
+    conn = connect(db_path)
+    try:
+        migrate(conn, load_migrations()[:2])
+        insert(conn, "tokens")
+        insert(conn, "pools")
+        assert "fx_rates" not in table_names(conn)
+
+        result = migrate(conn)
+
+        assert (result.before, result.after) == (2, 3)
+        assert conn.execute("SELECT pool_address, active FROM pools").fetchall() == [("pool-1", 1)]
+        assert conn.execute("SELECT count(*) FROM fx_rates").fetchone() == (0,)
+    finally:
+        conn.close()
+
+
 # --- constraints -----------------------------------------------------------------------
 
 
@@ -570,6 +646,7 @@ def test_natural_keys_are_unique(
     ("table", "column", "bad_value", "extra"),
     [
         ("tokens", "active", 2, {"contract_address": "other"}),
+        ("pools", "active", 2, {"pool_address": "other"}),
         ("wallets", "excluded", 2, {"address": "other"}),
         ("onchain_trades", "side", "hold", {}),
         ("signals", "side", "short", {}),
@@ -603,6 +680,12 @@ def test_wrong_type_is_rejected(db: sqlite3.Connection) -> None:
 def test_order_requires_tax_ledger_fields(parents_db: sqlite3.Connection, column: str) -> None:
     with pytest.raises(sqlite3.IntegrityError, match="NOT NULL"):
         insert(parents_db, "orders", **{column: None})
+
+
+@pytest.mark.parametrize("column", ["fetched_at", "usdt_inr_rate", "source"])
+def test_fx_rate_requires_its_time_rate_and_source(db: sqlite3.Connection, column: str) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="NOT NULL"):
+        insert(db, "fx_rates", **{column: None})
 
 
 def test_foreign_keys_are_enforced(parents_db: sqlite3.Connection) -> None:

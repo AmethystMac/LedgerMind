@@ -1,15 +1,25 @@
 """Config loading: defaults, validation, clear errors, and secrets from the environment."""
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from ledgermind.config import (
     AppConfig,
+    BinanceSettings,
+    CoinGeckoRetrySettings,
+    CoinGeckoSettings,
     ConfigError,
+    DoNotEditSettings,
+    FxLimitSettings,
+    FxSettings,
+    GeckoTerminalRetrySettings,
+    GeckoTerminalSettings,
     LoggingSettings,
     Secrets,
     Settings,
+    UniverseSettings,
     load_config,
     load_config_or_exit,
 )
@@ -20,7 +30,6 @@ SECRET_ENV_VARS = (
     "BINANCE_API_SECRET",
     "NOTION_TOKEN",
     "NOTION_DATABASE_ID",
-    "COINGECKO_API_KEY",
 )
 
 
@@ -228,6 +237,414 @@ def test_unknown_logging_key_is_rejected(tmp_path: Path) -> None:
     assert "unknown" in message.lower()
 
 
+# --- binance section -------------------------------------------------------------------
+
+
+def test_binance_defaults(tmp_path: Path) -> None:
+    config = load(tmp_path, "")
+
+    assert config.settings.binance == BinanceSettings()
+    assert config.settings.binance.base_url == "https://api.binance.com"
+    assert config.settings.binance.timeout_seconds == 10
+    assert config.settings.binance.weight_budget_per_minute == 3000
+
+
+def test_binance_section_loads(tmp_path: Path) -> None:
+    config = load(
+        tmp_path,
+        '[binance]\nbase_url = "https://api1.binance.com"\ntimeout_seconds = 5\n'
+        "weight_budget_per_minute = 1200\n",
+    )
+
+    assert config.settings.binance.base_url == "https://api1.binance.com"
+    assert config.settings.binance.timeout_seconds == 5
+    assert config.settings.binance.weight_budget_per_minute == 1200
+
+
+def test_binance_base_url_trailing_slash_is_dropped(tmp_path: Path) -> None:
+    config = load(tmp_path, '[binance]\nbase_url = "https://api.binance.com/"\n')
+
+    assert config.settings.binance.base_url == "https://api.binance.com"
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://api.binance.com", "api.binance.com", "ftp://api.binance.com", "", "https://"],
+)
+def test_binance_base_url_must_be_https(tmp_path: Path, url: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f'[binance]\nbase_url = "{url}"\n')
+
+    assert "binance.base_url" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8080", "http://localhost:9000"])
+def test_binance_base_url_may_be_plain_http_on_this_machine(url: str) -> None:
+    """Only for a local test server; nothing real is ever sent unencrypted."""
+    assert BinanceSettings(base_url=url).base_url == url
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 61])
+def test_binance_timeout_out_of_range_is_rejected(tmp_path: Path, seconds: int) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[binance]\ntimeout_seconds = {seconds}\n")
+
+    assert "binance.timeout_seconds" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("budget", [0, 99, 6001])
+def test_binance_weight_budget_out_of_range_is_rejected(tmp_path: Path, budget: int) -> None:
+    # Binance's own limit is 6000 a minute; going over it gets the IP banned.
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[binance]\nweight_budget_per_minute = {budget}\n")
+
+    assert "binance.weight_budget_per_minute" in str(excinfo.value)
+
+
+def test_unknown_binance_key_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, '[binance]\nbase_ur = "https://api.binance.com"\n')
+
+    assert "binance.base_ur" in str(excinfo.value)
+
+
+# --- universe section ------------------------------------------------------------------
+
+
+def test_universe_defaults_to_the_big_five_chains(tmp_path: Path) -> None:
+    config = load(tmp_path, "")
+
+    assert config.settings.universe == UniverseSettings()
+    assert config.settings.universe.chains == ("bsc", "eth", "solana", "base", "arbitrum")
+
+
+def test_universe_chains_load(tmp_path: Path) -> None:
+    config = load(tmp_path, '[universe]\nchains = ["solana", "polygon_pos"]\n')
+
+    assert config.settings.universe.chains == ("solana", "polygon_pos")
+
+
+@pytest.mark.parametrize("chain", ["etherium", "ETH", "ethereum", "binance-smart-chain", " eth"])
+def test_an_unknown_chain_is_rejected_with_the_choices(tmp_path: Path, chain: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f'[universe]\nchains = ["{chain}"]\n')
+
+    message = str(excinfo.value)
+    assert "universe.chains" in message
+    assert repr(chain) in message
+    for known in ("arbitrum", "avax", "base", "bsc", "eth", "optimism", "polygon_pos", "solana"):
+        assert known in message
+
+
+def test_an_empty_chain_list_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, "[universe]\nchains = []\n")
+
+    assert "universe.chains" in str(excinfo.value)
+
+
+def test_a_chain_listed_twice_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, '[universe]\nchains = ["eth", "bsc", "eth"]\n')
+
+    assert "universe.chains" in str(excinfo.value)
+    assert "eth" in str(excinfo.value)
+
+
+def test_chains_must_be_a_list(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, '[universe]\nchains = "eth"\n')
+
+    assert "universe.chains" in str(excinfo.value)
+
+
+def test_unknown_universe_key_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, '[universe]\nchain = ["eth"]\n')
+
+    assert "universe.chain" in str(excinfo.value)
+
+
+# --- universe: pools per token and minimum liquidity -----------------------------------
+
+
+def test_pool_settings_default_to_one_pool_of_at_least_50000_usd(tmp_path: Path) -> None:
+    config = load(tmp_path, "")
+
+    assert config.settings.universe.pools_per_token == 1
+    assert config.settings.universe.min_liquidity_usd == Decimal("50000")
+    assert isinstance(config.settings.universe.min_liquidity_usd, Decimal)
+
+
+def test_pool_settings_load(tmp_path: Path) -> None:
+    config = load(tmp_path, "[universe]\npools_per_token = 3\nmin_liquidity_usd = 12345.67\n")
+
+    assert config.settings.universe.pools_per_token == 3
+    # Exactly the number written, not the nearest binary float.
+    assert config.settings.universe.min_liquidity_usd == Decimal("12345.67")
+
+
+@pytest.mark.parametrize("count", [1, 20])
+def test_pools_per_token_limits_are_accepted(tmp_path: Path, count: int) -> None:
+    config = load(tmp_path, f"[universe]\npools_per_token = {count}\n")
+
+    assert config.settings.universe.pools_per_token == count
+
+
+@pytest.mark.parametrize("count", ["0", "-1", "21", "1.5", '"2"'])
+def test_pools_per_token_out_of_range_is_rejected(tmp_path: Path, count: str) -> None:
+    # GeckoTerminal sends at most 20 pools per token in one page.
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[universe]\npools_per_token = {count}\n")
+
+    assert "universe.pools_per_token" in str(excinfo.value)
+
+
+def test_min_liquidity_of_zero_is_accepted(tmp_path: Path) -> None:
+    config = load(tmp_path, "[universe]\nmin_liquidity_usd = 0\n")
+
+    assert config.settings.universe.min_liquidity_usd == 0
+
+
+@pytest.mark.parametrize("amount", ["-1", "nan", "inf", '"lots"'])
+def test_bad_min_liquidity_is_rejected(tmp_path: Path, amount: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[universe]\nmin_liquidity_usd = {amount}\n")
+
+    assert "universe.min_liquidity_usd" in str(excinfo.value)
+
+
+# --- geckoterminal section -------------------------------------------------------------
+
+
+def test_geckoterminal_defaults(tmp_path: Path) -> None:
+    config = load(tmp_path, "")
+
+    assert config.settings.geckoterminal == GeckoTerminalSettings()
+    assert config.settings.geckoterminal.base_url == "https://api.geckoterminal.com/api/v2"
+    assert config.settings.geckoterminal.timeout_seconds == 10
+    assert config.settings.geckoterminal.calls_per_minute == 5
+
+
+def test_geckoterminal_section_loads(tmp_path: Path) -> None:
+    config = load(
+        tmp_path,
+        '[geckoterminal]\nbase_url = "https://gt.example.com/api/v2/"\n'
+        "timeout_seconds = 4.5\ncalls_per_minute = 2\n",
+    )
+
+    assert config.settings.geckoterminal.base_url == "https://gt.example.com/api/v2"
+    assert config.settings.geckoterminal.timeout_seconds == 4.5
+    assert config.settings.geckoterminal.calls_per_minute == 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://api.geckoterminal.com/api/v2",
+        "api.geckoterminal.com",
+        "",
+        "https://",
+        "https://api.geckoterminal.com/api/v2?x=1",
+    ],
+)
+def test_geckoterminal_base_url_must_be_https(tmp_path: Path, url: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f'[geckoterminal]\nbase_url = "{url}"\n')
+
+    assert "geckoterminal.base_url" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8080/api/v2", "http://localhost:9000"])
+def test_geckoterminal_base_url_may_be_plain_http_on_this_machine(url: str) -> None:
+    assert GeckoTerminalSettings(base_url=url).base_url == url
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 61])
+def test_geckoterminal_timeout_out_of_range_is_rejected(tmp_path: Path, seconds: int) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[geckoterminal]\ntimeout_seconds = {seconds}\n")
+
+    assert "geckoterminal.timeout_seconds" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("rate", [1, 30])
+def test_geckoterminal_call_rate_limits_are_accepted(tmp_path: Path, rate: int) -> None:
+    config = load(tmp_path, f"[geckoterminal]\ncalls_per_minute = {rate}\n")
+
+    assert config.settings.geckoterminal.calls_per_minute == rate
+
+
+@pytest.mark.parametrize("rate", ["0", "-5", "31", "2.5"])
+def test_geckoterminal_call_rate_out_of_range_is_rejected(tmp_path: Path, rate: str) -> None:
+    # 30 a minute is the most GeckoTerminal has ever documented; today it's about 5.
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[geckoterminal]\ncalls_per_minute = {rate}\n")
+
+    assert "geckoterminal.calls_per_minute" in str(excinfo.value)
+
+
+def test_unknown_geckoterminal_key_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, "[geckoterminal]\ncalls_per_min = 5\n")
+
+    assert "geckoterminal.calls_per_min" in str(excinfo.value)
+
+
+# --- do_not_edit section (internal tuning) ---------------------------------------------
+
+
+def test_geckoterminal_retry_waits_default_to_30_60_120(tmp_path: Path) -> None:
+    config = load(tmp_path, "")
+
+    assert config.settings.do_not_edit == DoNotEditSettings()
+    assert config.settings.do_not_edit.geckoterminal == GeckoTerminalRetrySettings()
+    assert config.settings.do_not_edit.geckoterminal.retry_waits_seconds == (30, 60, 120)
+
+
+def test_geckoterminal_retry_waits_load(tmp_path: Path) -> None:
+    config = load(tmp_path, "[do_not_edit.geckoterminal]\nretry_waits_seconds = [5, 10.5]\n")
+
+    assert config.settings.do_not_edit.geckoterminal.retry_waits_seconds == (5, 10.5)
+
+
+def test_no_retry_waits_means_no_retries(tmp_path: Path) -> None:
+    config = load(tmp_path, "[do_not_edit.geckoterminal]\nretry_waits_seconds = []\n")
+
+    assert config.settings.do_not_edit.geckoterminal.retry_waits_seconds == ()
+
+
+@pytest.mark.parametrize("waits", ["[0]", "[-1]", "[601]", "[1, 2, 3, 4, 5, 6]", "30"])
+def test_bad_retry_waits_are_rejected(tmp_path: Path, waits: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[do_not_edit.geckoterminal]\nretry_waits_seconds = {waits}\n")
+
+    assert "do_not_edit.geckoterminal.retry_waits_seconds" in str(excinfo.value)
+
+
+def test_unknown_do_not_edit_key_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, "[do_not_edit.geckoterminal]\nretry_wait_seconds = [1]\n")
+
+    assert "do_not_edit.geckoterminal.retry_wait_seconds" in str(excinfo.value)
+
+
+# --- coingecko and fx sections (USDT→INR rate) ----------------------------------------
+
+
+def test_coingecko_and_fx_defaults(tmp_path: Path) -> None:
+    settings = load(tmp_path, "").settings
+
+    assert settings.coingecko == CoinGeckoSettings()
+    assert settings.coingecko.base_url == "https://api.coingecko.com/api/v3"
+    assert settings.coingecko.timeout_seconds == 10
+    assert settings.fx == FxSettings()
+    assert settings.fx.refresh_minutes == 30
+    assert settings.fx.max_fallback_age_hours == 24
+    assert settings.do_not_edit.coingecko == CoinGeckoRetrySettings()
+    assert settings.do_not_edit.coingecko.retry_waits_seconds == (30, 30)
+    assert settings.do_not_edit.fx == FxLimitSettings()
+    assert settings.do_not_edit.fx.min_usdt_inr == Decimal(50)
+    assert settings.do_not_edit.fx.max_usdt_inr == Decimal(200)
+
+
+def test_coingecko_and_fx_sections_load(tmp_path: Path) -> None:
+    settings = load(
+        tmp_path,
+        '[coingecko]\nbase_url = "https://cg.example.com/api/v3/"\ntimeout_seconds = 3\n'
+        "[fx]\nrefresh_minutes = 60\nmax_fallback_age_hours = 12\n"
+        "[do_not_edit.coingecko]\nretry_waits_seconds = [15]\n"
+        "[do_not_edit.fx]\nmin_usdt_inr = 70.5\nmax_usdt_inr = 120\n",
+    ).settings
+
+    assert settings.coingecko.base_url == "https://cg.example.com/api/v3"
+    assert settings.coingecko.timeout_seconds == 3
+    assert settings.fx.refresh_minutes == 60
+    assert settings.fx.max_fallback_age_hours == 12
+    assert settings.do_not_edit.coingecko.retry_waits_seconds == (15,)
+    assert settings.do_not_edit.fx.min_usdt_inr == Decimal("70.5")
+    assert settings.do_not_edit.fx.max_usdt_inr == Decimal(120)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://api.coingecko.com/api/v3", "api.coingecko.com", "", "https://x.com/?a=1"]
+)
+def test_coingecko_base_url_must_be_https(tmp_path: Path, url: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f'[coingecko]\nbase_url = "{url}"\n')
+
+    assert "coingecko.base_url" in str(excinfo.value)
+
+
+def test_coingecko_base_url_may_be_plain_http_on_this_machine() -> None:
+    url = "http://127.0.0.1:8080/api/v3"
+
+    assert CoinGeckoSettings(base_url=url).base_url == url
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 61])
+def test_coingecko_timeout_out_of_range_is_rejected(tmp_path: Path, seconds: int) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[coingecko]\ntimeout_seconds = {seconds}\n")
+
+    assert "coingecko.timeout_seconds" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("minutes", [5, 1440])
+def test_fx_refresh_limits_are_accepted(tmp_path: Path, minutes: int) -> None:
+    assert load(tmp_path, f"[fx]\nrefresh_minutes = {minutes}\n").settings.fx.refresh_minutes == (
+        minutes
+    )
+
+
+@pytest.mark.parametrize("minutes", ["4", "0", "1441", "30.5", '"30"'])
+def test_fx_refresh_out_of_range_is_rejected(tmp_path: Path, minutes: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[fx]\nrefresh_minutes = {minutes}\n")
+
+    assert "fx.refresh_minutes" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("hours", [1, 168])
+def test_fx_fallback_age_limits_are_accepted(tmp_path: Path, hours: int) -> None:
+    config = load(tmp_path, f"[fx]\nmax_fallback_age_hours = {hours}\n")
+
+    assert config.settings.fx.max_fallback_age_hours == hours
+
+
+@pytest.mark.parametrize("hours", ["0", "-1", "169", "1.5"])
+def test_fx_fallback_age_out_of_range_is_rejected(tmp_path: Path, hours: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[fx]\nmax_fallback_age_hours = {hours}\n")
+
+    assert "fx.max_fallback_age_hours" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("waits", ["[0]", "[601]", "[1, 2, 3, 4, 5, 6]"])
+def test_bad_coingecko_retry_waits_are_rejected(tmp_path: Path, waits: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[do_not_edit.coingecko]\nretry_waits_seconds = {waits}\n")
+
+    assert "do_not_edit.coingecko.retry_waits_seconds" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("low", "high"), [("100", "100"), ("120", "80"), ("0", "200"), ("-5", "200"), ("nan", "200")]
+)
+def test_bad_sane_fx_range_is_rejected(tmp_path: Path, low: str, high: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[do_not_edit.fx]\nmin_usdt_inr = {low}\nmax_usdt_inr = {high}\n")
+
+    assert "do_not_edit.fx" in str(excinfo.value)
+
+
+def test_unknown_fx_key_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, "[fx]\nrefresh_mins = 30\n")
+
+    assert "fx.refresh_mins" in str(excinfo.value)
+
+
 # --- committed templates stay in sync with the code ------------------------------------
 
 
@@ -235,6 +652,28 @@ def test_example_config_loads_and_matches_defaults(tmp_path: Path) -> None:
     config = load_config(REPO_ROOT / "config.example.toml", tmp_path / ".env")
 
     assert config.settings == Settings()
+
+
+def test_example_config_has_a_one_line_comment_above_every_setting() -> None:
+    """Every setting in the template has its own comment line right above it."""
+    lines = (REPO_ROOT / "config.example.toml").read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(lines):
+        if not line or line.startswith(("#", "[")):
+            continue
+        assert "=" in line, f"line {number + 1}: {line!r}"
+        above = lines[number - 1]
+        assert above.startswith("# "), f"line {number + 1} has no comment above: {line!r}"
+        assert number < 2 or not lines[number - 2].startswith("#"), (
+            f"line {number + 1}: the comment above {line!r} is more than one line"
+        )
+
+
+def test_example_config_warns_before_the_do_not_edit_section() -> None:
+    text = (REPO_ROOT / "config.example.toml").read_text(encoding="utf-8")
+    before, _, _ = text.partition("[do_not_edit")
+
+    assert "[do_not_edit" in text
+    assert "break" in before.splitlines()[-1].lower()
 
 
 def test_example_env_lists_exactly_the_known_secrets() -> None:
@@ -266,7 +705,6 @@ def test_secrets_are_optional(tmp_path: Path) -> None:
     assert config.secrets.binance_api_secret is None
     assert config.secrets.notion_token is None
     assert config.secrets.notion_database_id is None
-    assert config.secrets.coingecko_api_key is None
 
 
 def test_secrets_are_read_from_env_file(tmp_path: Path) -> None:

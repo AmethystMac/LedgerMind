@@ -69,11 +69,55 @@ Create your settings. The bot refuses to start without `config.toml`:
 cp config.example.toml config.toml
 ```
 
-API keys go in `.env`, but only once a feature needs them (none do yet):
+API keys go in `.env`. For now the bot needs only a **read-only** Binance API key (it looks up
+which on-chain contract each coin has). Create one on Binance with only "Enable Reading" ticked,
+then:
 
 ```bash
 cp .env.example .env
 ```
+
+and fill in `BINANCE_API_KEY` and `BINANCE_API_SECRET`. Never give this key trading or
+withdrawal permission. Check that it works and fill the bot's list of coins:
+
+```bash
+uv run python -m ledgermind map-tokens
+```
+
+It prints how many Binance coins were matched to a contract on each blockchain in `config.toml`
+(`[universe] chains`) and saves them in the database. Running it again just refreshes the list:
+coins Binance no longer lists are switched off (kept in the database, but no longer followed),
+and so are their pools.
+An HTTP 401 error means the key or secret is wrong; a "clock" error means the laptop's time is
+off (step 2).
+
+Then find the DEX pools to watch for those coins (no key needed):
+
+```bash
+uv run python -m ledgermind find-pools
+```
+
+It asks GeckoTerminal for each coin's biggest pool and saves the ones holding at least
+`min_liquidity_usd` (`[universe]` in `config.toml`, default $50,000). GeckoTerminal's free API
+allows only about 5 calls a minute, so this takes about 5 minutes; run it again to refresh.
+It prints how many coins got a pool on each chain, and which coins have none. An HTTP 429 error
+means GeckoTerminal is limiting this IP (a VPN exit is a common cause): the bot already waits
+and retries a few times, so just try again later.
+
+Check the USDT to rupee rate (no key needed):
+
+```bash
+uv run python -m ledgermind fx
+```
+
+It prints something like `1 USDT = 92.91 INR (live from CoinGecko, ...)` and saves the rate.
+If CoinGecko can't be reached, it prints the last saved rate instead and says how old it is;
+a saved rate older than 24 hours (`[fx] max_fallback_age_hours`) isn't used, and you get an
+`FX error` saying why.
+
+Every setting you can change is in `config.toml`, one section per area, with a one-line comment
+above each. A setting missing from your `config.toml` uses its default; to change a new one,
+copy its line from `config.example.toml`. Leave the `[do_not_edit]` section alone.
 
 Always run the bot's commands from the project folder: that's where it looks for
 `config.toml`, `.env`, `data/` and `logs/`.
@@ -132,7 +176,13 @@ Inside tmux:
 uv run python -m ledgermind run
 ```
 
-You'll see a heartbeat line at start and then one every 60 seconds. To leave it running, detach
+You'll see a heartbeat line at start and then one every 60 seconds. The bot also refreshes its
+coins and pools (the same work as `map-tokens` and `find-pools`) once at start and then every
+24 hours: a `universe: ok` line about 5 minutes after start. It also fetches the USDT to rupee
+rate at start and every 30 minutes (`[fx] refresh_minutes`): an `fx: ok` line. If CoinGecko is
+down, `fx: failed` says so, and the bot keeps using the last rate for up to 24 hours. That needs the Binance key in `.env`;
+without it, or if Binance or GeckoTerminal is down, you'll see one `universe: failed` line saying
+why, the bot keeps running, and the next day's run tries again. To leave it running, detach
 with **Ctrl+B, then D**. To come back later:
 
 ```bash
@@ -155,6 +205,16 @@ uv run python -m ledgermind status
 `status` only reads the database, so it's safe while the bot runs. It shows the mode, the
 database path, the last heartbeat and the last run of each job. A heartbeat from a few seconds
 ago means the bot is alive. If `status` says the heartbeat is stale, the bot has stopped.
+
+To check that the laptop can reach Binance (no API key needed, nothing is traded):
+
+```bash
+uv run python -m ledgermind market
+```
+
+It prints the best bid and ask and the minimum order for BTC, ETH, SOL, JUP and PEPE against
+USDT (or the pairs you name, e.g. `market BTCUSDT`). An error such as a timeout or HTTP 418/429
+means Binance can't be reached or is limiting this IP; a VPN exit is a common cause.
 
 To find the laptop's address on your home network, run `hostname -I` on it. SSH needs the SSH
 server running on the laptop (`sudo systemctl enable --now sshd`).
@@ -184,7 +244,11 @@ tail -n 50 logs/ledgermind.log
 2. `tmux ls`: is the `ledgermind` session still there? `tmux attach -t ledgermind` to see the
    last output.
 3. `tail -n 100 logs/ledgermind.log`: look for `ERROR` or a traceback.
-4. Restart: Ctrl+C in tmux (if it's still running), then `uv run python -m ledgermind run`.
+4. `uv run python -m ledgermind market`: can the laptop reach Binance?
+   `uv run python -m ledgermind map-tokens`: does the API key still work?
+   `uv run python -m ledgermind find-pools`: can the laptop reach GeckoTerminal? (slow)
+   `uv run python -m ledgermind fx`: can the laptop reach CoinGecko?
+5. Restart: Ctrl+C in tmux (if it's still running), then `uv run python -m ledgermind run`.
 
 Don't open the database with the system `sqlite3` tool: on CentOS Stream 9 it's too old for
 this schema and reports `malformed database schema`. The database is fine; use `status`, or

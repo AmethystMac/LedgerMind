@@ -22,10 +22,20 @@ from ledgermind.app import (
     main,
     run_app,
 )
-from ledgermind.config import AppConfig, Secrets, Settings
+from ledgermind.config import (
+    AppConfig,
+    BinanceSettings,
+    CoinGeckoSettings,
+    FxSettings,
+    GeckoTerminalSettings,
+    Secrets,
+    Settings,
+)
 from ledgermind.db.migrate import LATEST_VERSION, open_database
 from ledgermind.db.repo import INTERRUPTED_ERROR_TEXT, start_job_run
 from ledgermind.jobs import CANCELLED_ERROR_TEXT, heartbeat
+from ledgermind.sources.fx import CoinGecko
+from ledgermind.sources.geckoterminal import GeckoTerminal
 
 FAST = 0.05  # seconds between runs in the scheduler tests
 TIMEOUT = 10.0
@@ -117,8 +127,58 @@ def run_until(
 # --- default wiring --------------------------------------------------------------------
 
 
-def test_heartbeat_runs_every_60_seconds_starting_now() -> None:
-    [job] = default_jobs()
+def offline_config_text(closed_port_url: str) -> str:
+    """A config.toml whose API addresses all lead nowhere (tests stay offline)."""
+    return (
+        'mode = "paper"\n'
+        f'[binance]\nbase_url = "{closed_port_url}"\n'
+        f'[geckoterminal]\nbase_url = "{closed_port_url}/api/v2"\n'
+        f'[coingecko]\nbase_url = "{closed_port_url}/api/v3"\n'
+        "[do_not_edit.geckoterminal]\nretry_waits_seconds = []\n"
+        "[do_not_edit.coingecko]\nretry_waits_seconds = []\n"
+    )
+
+
+@pytest.fixture
+def offline_config(closed_port_url: str) -> AppConfig:
+    settings = Settings(
+        binance=BinanceSettings(base_url=closed_port_url),
+        geckoterminal=GeckoTerminalSettings(base_url=f"{closed_port_url}/api/v2"),
+        coingecko=CoinGeckoSettings(base_url=f"{closed_port_url}/api/v3"),
+    )
+    return AppConfig(
+        settings=settings, secrets=Secrets.model_construct(), config_path=Path("config.toml")
+    )
+
+
+@pytest.fixture
+def wired_jobs(config: AppConfig, db_path: Path) -> Iterator[dict[str, ScheduledJob]]:
+    """The default jobs by name, wired to a real (temporary) database and the API clients."""
+    yield from wire_jobs(config, db_path)
+
+
+def wire_jobs(config: AppConfig, db_path: Path) -> Iterator[dict[str, ScheduledJob]]:
+    conn = open_database(db_path)
+    gecko = GeckoTerminal(config.settings.geckoterminal)
+    coingecko = CoinGecko(config.settings.coingecko)
+    try:
+        yield {job.name: job for job in default_jobs(conn, config, gecko, coingecko)}
+    finally:
+        asyncio.run(gecko.close())
+        asyncio.run(coingecko.close())
+        conn.close()
+
+
+def test_default_jobs_are_the_heartbeat_the_universe_and_the_fx_rate(
+    wired_jobs: dict[str, ScheduledJob],
+) -> None:
+    assert list(wired_jobs) == ["heartbeat", "universe", "fx"]
+
+
+def test_heartbeat_runs_every_60_seconds_starting_now(
+    wired_jobs: dict[str, ScheduledJob],
+) -> None:
+    job = wired_jobs["heartbeat"]
 
     assert job.name == "heartbeat"
     assert job.func is heartbeat
@@ -126,6 +186,70 @@ def test_heartbeat_runs_every_60_seconds_starting_now() -> None:
     assert isinstance(job.trigger, IntervalTrigger)
     assert job.trigger.interval == timedelta(seconds=60)
     assert job.run_at_start
+
+
+def test_universe_runs_at_start_then_every_24_hours(wired_jobs: dict[str, ScheduledJob]) -> None:
+    job = wired_jobs["universe"]
+
+    assert isinstance(job.trigger, IntervalTrigger)
+    assert job.trigger.interval == timedelta(hours=24)
+    assert job.run_at_start
+
+
+def test_fx_runs_at_start_then_every_30_minutes(wired_jobs: dict[str, ScheduledJob]) -> None:
+    job = wired_jobs["fx"]
+
+    assert isinstance(job.trigger, IntervalTrigger)
+    assert job.trigger.interval == timedelta(minutes=30)
+    assert job.run_at_start
+
+
+def test_fx_interval_comes_from_the_settings(db_path: Path) -> None:
+    config = AppConfig(
+        settings=Settings(fx=FxSettings(refresh_minutes=60)),
+        secrets=Secrets(_env_file=None),
+        config_path=Path("config.toml"),
+    )
+    jobs = wire_jobs(config, db_path)
+    try:
+        trigger = next(jobs)["fx"].trigger
+    finally:
+        jobs.close()
+
+    assert isinstance(trigger, IntervalTrigger)
+    assert trigger.interval == timedelta(minutes=60)
+
+
+def test_a_failing_universe_run_at_start_is_recorded_and_the_heartbeat_goes_on(
+    offline_config: AppConfig, db_path: Path
+) -> None:
+    async def scenario() -> None:
+        stop = asyncio.Event()
+
+        async def watch() -> None:
+            while not (
+                finished_runs(db_path, "universe")
+                and finished_runs(db_path, "fx")
+                and finished_runs(db_path, "heartbeat")
+            ):
+                await asyncio.sleep(0.02)
+            stop.set()
+
+        watcher = asyncio.create_task(watch())
+        try:
+            await asyncio.wait_for(run_app(offline_config, db_path, stop_event=stop), TIMEOUT)
+        finally:
+            watcher.cancel()
+
+    asyncio.run(scenario())
+
+    [universe] = runs(db_path, "universe")
+    assert universe["ok"] == 0
+    assert "BINANCE_API_KEY" in str(universe["error_text"])
+    [fx] = runs(db_path, "fx")
+    assert fx["ok"] == 0
+    assert "no rate has been saved yet" in str(fx["error_text"])
+    assert all(row["ok"] == 1 for row in finished_runs(db_path, "heartbeat"))
 
 
 # --- scheduler -------------------------------------------------------------------------
@@ -319,8 +443,10 @@ def test_missing_config_exits_with_message(tmp_path: Path) -> None:
 
 @POSIX_ONLY
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
-def test_real_process_stops_cleanly_on_signal(tmp_path: Path, sig: signal.Signals) -> None:
-    (tmp_path / "config.toml").write_text('mode = "paper"\n', encoding="utf-8")
+def test_real_process_stops_cleanly_on_signal(
+    tmp_path: Path, sig: signal.Signals, closed_port_url: str
+) -> None:
+    (tmp_path / "config.toml").write_text(offline_config_text(closed_port_url), encoding="utf-8")
     db_path = tmp_path / "data" / "ledgermind.db"
     process = subprocess.Popen(
         [sys.executable, "-c", "from ledgermind.app import main; main()"],

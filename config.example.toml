@@ -1,18 +1,72 @@
-# LedgerMind settings.
-#
-# Copy this file to config.toml (which stays on your machine and is never committed) and edit
-# that copy. The bot refuses to start if config.toml is missing or has a bad or unknown value.
+# LedgerMind settings: copy this file to config.toml and edit the copy (it is never committed).
+# The bot refuses to start if config.toml is missing or has a bad or unknown value.
 # API keys and tokens do NOT go here; they go in .env (see .env.example).
+# A setting left out of config.toml uses the default shown here.
 
-# "paper": simulated trades with real prices, no real money (the default).
-# "live":  real orders on Binance with the bot's own pot. Only switch after the paper month.
+# "paper" = simulated trades with real prices (default); "live" = real orders, after the paper month.
 mode = "paper"
 
+# --- Logging: what the bot writes to the console and to logs/ledgermind.log ---------------
 [logging]
 # How much detail to log: "DEBUG", "INFO", "WARNING", "ERROR" or "CRITICAL" (exact, uppercase).
 level = "INFO"
-# Logs go to the console and to logs/ledgermind.log. When that file reaches this size (in bytes,
-# minimum 1024) it is renamed to ledgermind.log.1 and a new one is started.
+# Size in bytes (minimum 1024) at which logs/ledgermind.log is renamed to .1 and a new file starts.
 max_file_bytes = 5_000_000
-# How many old files (ledgermind.log.1, .2, ...) to keep; the oldest is deleted. Minimum 1.
+# How many old log files (.1, .2, ...) to keep before the oldest is deleted (minimum 1).
 backup_count = 5
+
+# --- Binance: prices, trading rules and the coin list ---------------------------------------
+[binance]
+# Binance's API address (https only).
+base_url = "https://api.binance.com"
+# Give up on a Binance request after this many seconds (more than 0, at most 60).
+timeout_seconds = 10
+# Most Binance "request weight" to use per minute (100 to 6000; Binance bans IPs past 6000).
+weight_budget_per_minute = 3000
+
+# --- Universe: which coins and DEX pools the bot follows ------------------------------------
+[universe]
+# Chains to watch: "bsc", "eth", "solana", "base", "arbitrum", "polygon_pos", "optimism", "avax".
+chains = ["bsc", "eth", "solana", "base", "arbitrum"]
+# How many of each coin's biggest pools to watch (1 to 20; above 1 a refresh costs far more calls).
+pools_per_token = 1
+# Ignore pools holding less than this many US dollars.
+min_liquidity_usd = 50_000
+
+# --- GeckoTerminal: the free API for DEX pools and trades -----------------------------------
+[geckoterminal]
+# GeckoTerminal's API address (https only).
+base_url = "https://api.geckoterminal.com/api/v2"
+# Give up on a GeckoTerminal request after this many seconds (more than 0, at most 60).
+timeout_seconds = 10
+# Most GeckoTerminal calls per minute, shared by every job (1 to 30; its free limit is about 5).
+calls_per_minute = 5
+
+# --- CoinGecko: the free API (no key) for the USDT to rupee rate --------------------------
+[coingecko]
+# CoinGecko's API address (https only).
+base_url = "https://api.coingecko.com/api/v3"
+# Give up on a CoinGecko request after this many seconds (more than 0, at most 60).
+timeout_seconds = 10
+
+# --- FX: the USDT to rupee rate, for the pot, the tax ledger and the report -----------------
+[fx]
+# How often to fetch the rate, in minutes (5 to 1440); a rate younger than this is reused.
+refresh_minutes = 30
+# If CoinGecko is down, keep using the last rate for at most this many hours (1 to 168), then stop.
+max_fallback_age_hours = 24
+
+# --- WARNING: DO NOT EDIT below this line. Wrong values here will break the bot or get it blocked.
+[do_not_edit.geckoterminal]
+# Seconds to wait before each retry after "too many requests", a server error or a timeout.
+retry_waits_seconds = [30, 60, 120]
+
+[do_not_edit.coingecko]
+# Seconds to wait before each retry after "too many requests", a server error or a timeout.
+retry_waits_seconds = [30, 30]
+
+[do_not_edit.fx]
+# Lowest believable rupees per USDT; a lower rate from CoinGecko is treated as broken and ignored.
+min_usdt_inr = 50
+# Highest believable rupees per USDT; a higher rate from CoinGecko is treated as broken and ignored.
+max_usdt_inr = 200

@@ -6,8 +6,10 @@ by time.
 """
 
 import sqlite3
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 
 INTERRUPTED_ERROR_TEXT = "interrupted: process stopped before the job finished"
 
@@ -122,4 +124,178 @@ def _job_run(row: tuple[object, ...]) -> JobRun:
         ok=None if ok is None else bool(ok),
         items_processed=items_processed,
         error_text=error_text,
+    )
+
+
+# --- tokens ----------------------------------------------------------------------------
+
+
+def upsert_token(
+    conn: sqlite3.Connection,
+    *,
+    binance_symbol: str,
+    base_asset: str,
+    chain: str,
+    contract_address: str,
+    updated_at: datetime,
+) -> None:
+    """Add the token at (``chain``, ``contract_address``), or refresh it and mark it active.
+
+    ``decimals`` is left as it is: it comes from another source.
+    """
+    conn.execute(
+        "INSERT INTO tokens (binance_symbol, base_asset, chain, contract_address, active, "
+        "updated_at) VALUES (?, ?, ?, ?, 1, ?) "
+        "ON CONFLICT (chain, contract_address) DO UPDATE SET "
+        "binance_symbol = excluded.binance_symbol, base_asset = excluded.base_asset, "
+        "active = 1, updated_at = excluded.updated_at",
+        (binance_symbol, base_asset, chain, contract_address, to_db_time(updated_at)),
+    )
+
+
+@dataclass(frozen=True)
+class TokenRow:
+    """One row of ``tokens``: a Binance pair's coin on one chain."""
+
+    id: int
+    binance_symbol: str
+    base_asset: str
+    chain: str
+    contract_address: str
+
+
+def active_tokens(conn: sqlite3.Connection, chains: Sequence[str]) -> list[TokenRow]:
+    """Active tokens on ``chains``, in the order they were added."""
+    if not chains:
+        return []
+    placeholders = ", ".join("?" for _ in chains)
+    rows = conn.execute(
+        "SELECT id, binance_symbol, base_asset, chain, contract_address FROM tokens "
+        f"WHERE active = 1 AND chain IN ({placeholders}) ORDER BY id",
+        tuple(chains),
+    ).fetchall()
+    return [TokenRow(*row) for row in rows]
+
+
+def all_active_tokens(conn: sqlite3.Connection) -> list[TokenRow]:
+    """Active tokens on every chain, in the order they were added."""
+    rows = conn.execute(
+        "SELECT id, binance_symbol, base_asset, chain, contract_address FROM tokens "
+        "WHERE active = 1 ORDER BY id"
+    ).fetchall()
+    return [TokenRow(*row) for row in rows]
+
+
+def deactivate_tokens(
+    conn: sqlite3.Connection, token_ids: Collection[int], *, updated_at: datetime
+) -> int:
+    """Switch off the active tokens in ``token_ids``; return how many were switched off."""
+    ids = tuple(token_ids)
+    if not ids:
+        return 0
+    placeholders = ", ".join("?" for _ in ids)
+    cursor = conn.execute(
+        f"UPDATE tokens SET active = 0, updated_at = ? WHERE active = 1 AND id IN ({placeholders})",
+        (to_db_time(updated_at), *ids),
+    )
+    return cursor.rowcount
+
+
+# --- pools -----------------------------------------------------------------------------
+
+
+def upsert_pool(
+    conn: sqlite3.Connection,
+    *,
+    token_id: int,
+    chain: str,
+    pool_address: str,
+    dex: str | None,
+    liquidity_usd: Decimal,
+    updated_at: datetime,
+) -> None:
+    """Add the pool at (``chain``, ``pool_address``) for ``token_id``, or refresh and switch it on.
+
+    The trade collector's state (``last_polled_at``, ``last_trade_cursor``) is left as it is.
+    """
+    conn.execute(
+        "INSERT INTO pools (token_id, chain, pool_address, dex, liquidity_usd, active, "
+        "updated_at) VALUES (?, ?, ?, ?, ?, 1, ?) "
+        "ON CONFLICT (chain, pool_address) DO UPDATE SET "
+        "token_id = excluded.token_id, dex = excluded.dex, "
+        "liquidity_usd = excluded.liquidity_usd, active = 1, updated_at = excluded.updated_at",
+        (token_id, chain, pool_address, dex, str(liquidity_usd), to_db_time(updated_at)),
+    )
+
+
+def deactivate_pools(
+    conn: sqlite3.Connection, *, token_id: int, keep: Collection[str], updated_at: datetime
+) -> int:
+    """Switch off ``token_id``'s active pools whose address isn't in ``keep``; return how many."""
+    stamp = to_db_time(updated_at)
+    kept = tuple(keep)
+    not_kept = f" AND pool_address NOT IN ({', '.join('?' for _ in kept)})" if kept else ""
+    cursor = conn.execute(
+        f"UPDATE pools SET active = 0, updated_at = ? WHERE token_id = ? AND active = 1{not_kept}",
+        (stamp, token_id, *kept),
+    )
+    return cursor.rowcount
+
+
+def deactivate_pools_of_inactive_tokens(conn: sqlite3.Connection, *, updated_at: datetime) -> int:
+    """Switch off every active pool whose token is switched off; return how many."""
+    cursor = conn.execute(
+        "UPDATE pools SET active = 0, updated_at = ? WHERE active = 1 "
+        "AND token_id IN (SELECT id FROM tokens WHERE active = 0)",
+        (to_db_time(updated_at),),
+    )
+    return cursor.rowcount
+
+
+# --- fx_rates --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FxRateRow:
+    """One saved USDT→INR rate."""
+
+    usdt_inr_rate: Decimal  # rupees per 1 USDT
+    fetched_at: datetime
+    source_updated_at: datetime | None  # when the source last updated it, if it said
+
+
+def insert_fx_rate(
+    conn: sqlite3.Connection,
+    *,
+    usdt_inr_rate: Decimal,
+    fetched_at: datetime,
+    source: str,
+    source_updated_at: datetime | None,
+) -> None:
+    """Save a rate fetched from ``source``."""
+    conn.execute(
+        "INSERT INTO fx_rates (fetched_at, usdt_inr_rate, source, source_updated_at) "
+        "VALUES (?, ?, ?, ?)",
+        (
+            to_db_time(fetched_at),
+            str(usdt_inr_rate),
+            source,
+            None if source_updated_at is None else to_db_time(source_updated_at),
+        ),
+    )
+
+
+def latest_fx_rate(conn: sqlite3.Connection) -> FxRateRow | None:
+    """The most recently fetched rate, or ``None`` if none has been saved."""
+    row = conn.execute(
+        "SELECT usdt_inr_rate, fetched_at, source_updated_at FROM fx_rates "
+        "ORDER BY fetched_at DESC, id DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    rate, fetched_at, source_updated_at = row
+    return FxRateRow(
+        usdt_inr_rate=Decimal(rate),
+        fetched_at=from_db_time(fetched_at),
+        source_updated_at=_optional_time(source_updated_at),
     )

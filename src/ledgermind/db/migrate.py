@@ -24,7 +24,7 @@ DEFAULT_DB_PATH = Path("data/ledgermind.db")
 BUSY_TIMEOUT_SECONDS = 5.0
 
 # Migration files in this package, oldest first. Append only.
-MIGRATION_FILES: tuple[str, ...] = ("schema.sql",)
+MIGRATION_FILES: tuple[str, ...] = ("schema.sql", "002_pools_active.sql", "003_fx_rates.sql")
 LATEST_VERSION = len(MIGRATION_FILES)
 
 

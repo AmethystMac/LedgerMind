@@ -13,10 +13,14 @@ Requires [uv](https://docs.astral.sh/uv/). uv installs the Python version pinned
 
 ```bash
 uv sync                                          # install from uv.lock
-cp config.example.toml config.toml              # your settings (never committed)
+cp config.example.toml config.toml               # your settings (never committed)
 cp .env.example .env                             # your API keys, only when needed
 uv run python -m ledgermind run                  # run the bot (Ctrl+C to stop)
 uv run python -m ledgermind status               # mode, last heartbeat, last run per job
+uv run python -m ledgermind market               # live Binance check: bid/ask, min order
+uv run python -m ledgermind map-tokens           # match coins to contracts (read-only key)
+uv run python -m ledgermind find-pools           # find each coin's biggest DEX pools (~5 min)
+uv run python -m ledgermind fx                   # USDT to rupee rate from CoinGecko (no key)
 uv run pytest                                    # run the tests (offline)
 uv run ruff check && uv run ruff format --check  # lint + format check
 uv run ruff format                               # apply formatting

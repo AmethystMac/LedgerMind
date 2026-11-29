@@ -19,6 +19,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from ledgermind.universe.networks import DEFAULT_CHAINS, SUPPORTED_CHAINS
+
 DEFAULT_CONFIG_PATH = Path("config.toml")
 DEFAULT_ENV_PATH = Path(".env")
 EXAMPLE_CONFIG_NAME = "config.example.toml"
@@ -48,7 +50,7 @@ _BASE_URL_PATTERN = re.compile(r"https://[^/\s:]+(:\d+)?|http://(127\.0\.0\.1|lo
 
 
 class BinanceSettings(BaseModel):
-    """The ``[binance]`` section: Binance's public REST API (market data)."""
+    """The ``[binance]`` section: Binance's REST API (market data and the coin list)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -69,6 +71,29 @@ class BinanceSettings(BaseModel):
         return url
 
 
+class UniverseSettings(BaseModel):
+    """The ``[universe]`` section: which coins the bot can trade and watch on-chain."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # GeckoTerminal chain IDs to watch. Each extra chain spreads the API budget thinner.
+    chains: tuple[str, ...] = DEFAULT_CHAINS
+
+    @field_validator("chains")
+    @classmethod
+    def _check_chains(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        choices = ", ".join(sorted(SUPPORTED_CHAINS))
+        if not value:
+            raise ValueError(f"list at least one chain from: {choices}")
+        for chain in value:
+            if chain not in SUPPORTED_CHAINS:
+                raise ValueError(f"unknown chain {chain!r}; choose from: {choices}")
+        repeated = sorted({chain for chain in value if value.count(chain) > 1})
+        if repeated:
+            raise ValueError(f"chain listed more than once: {', '.join(repeated)}")
+        return value
+
+
 class Settings(BaseModel):
     """Tunables from ``config.toml``."""
 
@@ -77,6 +102,7 @@ class Settings(BaseModel):
     mode: Mode = "paper"
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     binance: BinanceSettings = Field(default_factory=BinanceSettings)
+    universe: UniverseSettings = Field(default_factory=UniverseSettings)
 
 
 class Secrets(BaseSettings):
@@ -93,7 +119,6 @@ class Secrets(BaseSettings):
     binance_api_secret: SecretStr | None = None
     notion_token: SecretStr | None = None
     notion_database_id: SecretStr | None = None
-    coingecko_api_key: SecretStr | None = None
 
 
 @dataclass(frozen=True)

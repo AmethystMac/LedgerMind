@@ -40,6 +40,7 @@ class SeenRequest:
     path: str
     query: dict[str, str]
     headers: dict[str, str]
+    raw_query: str = ""  # exactly as sent, e.g. to check a request signature
 
 
 class FakeBinance:
@@ -94,7 +95,7 @@ def _handler_for(fake: FakeBinance) -> type[BaseHTTPRequestHandler]:
             parts = urlsplit(self.path)
             query = {key: values[-1] for key, values in parse_qs(parts.query).items()}
             headers = {key.lower(): value for key, value in self.headers.items()}
-            fake._record(SeenRequest("GET", parts.path, query, headers))
+            fake._record(SeenRequest("GET", parts.path, query, headers, parts.query))
             reply = fake._next(parts.path)
             if reply.delay_seconds:
                 time.sleep(reply.delay_seconds)

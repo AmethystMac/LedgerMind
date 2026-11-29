@@ -1,4 +1,4 @@
-"""The command line: ``python -m ledgermind run | status``."""
+"""The command line: ``python -m ledgermind run | status | market | map-tokens``."""
 
 import logging
 import signal
@@ -278,6 +278,140 @@ def test_market_logs_to_the_console_only(
 
     assert not market_paths["log_dir"].exists()
     assert not market_paths["db_path"].exists()
+
+
+# --- map-tokens (coin -> contract mapping into the tokens table) -----------------------
+
+COIN_LIST = "/sapi/v1/capital/config/getall"
+SECRET_ENV_VARS = ("BINANCE_API_KEY", "BINANCE_API_SECRET")
+
+
+@pytest.fixture
+def map_paths(
+    paths: dict[str, Path],
+    fake_binance: FakeBinance,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, Path]:
+    for name in SECRET_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    paths["config_path"].write_text(
+        f'mode = "paper"\n[binance]\nbase_url = "{fake_binance.base_url}"\n',
+        encoding="utf-8",
+    )
+    paths["env_path"].write_text(
+        "BINANCE_API_KEY=cli-key-1\nBINANCE_API_SECRET=cli-secret-2\n", encoding="utf-8"
+    )
+    return paths
+
+
+def reply_binance_coins(fake: FakeBinance) -> None:
+    fake.reply(EXCHANGE_INFO, fixture="binance/exchange_info.json")
+    fake.reply(COIN_LIST, fixture="binance/capital_config_getall.json")
+
+
+def token_rows(db_path: Path) -> list[tuple[str, str, str]]:
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute(
+            "SELECT binance_symbol, chain, contract_address FROM tokens "
+            "ORDER BY binance_symbol, chain"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def test_map_tokens_fills_the_tokens_table_and_prints_a_summary(
+    map_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reply_binance_coins(fake_binance)
+
+    code = main(["map-tokens"], **map_paths)
+
+    assert code == 0
+    rows = token_rows(map_paths["db_path"])
+    assert len(rows) == 6
+    assert ("JUPUSDT", "solana", "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN") in rows
+    out = capsys.readouterr().out
+    assert "bsc, eth, solana, base, arbitrum" in out
+    assert "5 of 5 trading spot USDT pairs" in out
+    lines = out.splitlines()
+    assert any(line.split()[:2] == ["bsc", "3"] for line in lines)
+    assert any(line.split()[:2] == ["eth", "2"] for line in lines)
+    assert any(line.split()[:2] == ["solana", "1"] for line in lines)
+    assert "6 contracts saved" in out
+
+
+def test_map_tokens_twice_updates_instead_of_duplicating(
+    map_paths: dict[str, Path], fake_binance: FakeBinance
+) -> None:
+    reply_binance_coins(fake_binance)
+    reply_binance_coins(fake_binance)
+
+    assert main(["map-tokens"], **map_paths) == 0
+    assert main(["map-tokens"], **map_paths) == 0
+
+    assert len(token_rows(map_paths["db_path"])) == 6
+
+
+def test_map_tokens_lists_the_pairs_without_a_contract(
+    map_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = map_paths["config_path"]
+    config.write_text(
+        config.read_text(encoding="utf-8") + '[universe]\nchains = ["solana"]\n',
+        encoding="utf-8",
+    )
+    reply_binance_coins(fake_binance)
+
+    assert main(["map-tokens"], **map_paths) == 0
+
+    out = capsys.readouterr().out
+    assert "1 of 5 trading spot USDT pairs" in out
+    assert "BTCUSDT, ETHUSDT, PEPEUSDT, SOLUSDT" in out
+
+
+def test_map_tokens_without_a_binance_key_exits_1_with_message(
+    map_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    map_paths["env_path"].write_text("", encoding="utf-8")
+
+    code = main(["map-tokens"], **map_paths)
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "BINANCE_API_KEY" in captured.err
+    assert "Traceback" not in captured.err
+    assert fake_binance.requests == []
+    assert not map_paths["db_path"].exists()
+
+
+def test_map_tokens_when_binance_fails_exits_1_and_writes_nothing(
+    map_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_binance.reply(EXCHANGE_INFO, fixture="binance/exchange_info.json")
+    fake_binance.reply(
+        COIN_LIST, {"code": -2015, "msg": "Invalid API-key, IP, or permissions."}, status=401
+    )
+
+    code = main(["map-tokens"], **map_paths)
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "Binance error" in captured.err
+    assert "401" in captured.err
+    assert "cli-key-1" not in captured.err
+    assert "cli-secret-2" not in captured.err
+    assert not map_paths["db_path"].exists()
+
+
+def test_map_tokens_logs_to_the_console_only(
+    map_paths: dict[str, Path], fake_binance: FakeBinance
+) -> None:
+    reply_binance_coins(fake_binance)
+
+    assert main(["map-tokens"], **map_paths) == 0
+
+    assert not map_paths["log_dir"].exists()
 
 
 # --- the real processes, end to end ----------------------------------------------------

@@ -1,4 +1,4 @@
-"""The command line: ``python -m ledgermind run | status | market``.
+"""The command line: ``python -m ledgermind run | status | market | map-tokens``.
 
 - ``run`` starts the bot (scheduler and all jobs) until Ctrl+C or SIGTERM.
 - ``status`` prints the mode, the database path, the last heartbeat and the last run of each
@@ -6,8 +6,11 @@
   bot is running in another terminal.
 - ``market`` is a live check of the Binance client: best bid/ask and the minimum order for a
   few pairs. It logs to the console only and doesn't touch the database.
+- ``map-tokens`` asks Binance (with the read-only API key from ``.env``) which contract each
+  trading spot USDT pair's coin has on the configured chains, saves them in the ``tokens`` table
+  and prints a summary. It logs to the console only, so it's safe while the bot is running.
 
-Run both from the project folder: ``config.toml``, ``.env``, ``data/`` and ``logs/`` are found
+Run them from the project folder: ``config.toml``, ``.env``, ``data/`` and ``logs/`` are found
 relative to it.
 """
 
@@ -19,7 +22,7 @@ from pathlib import Path
 
 from ledgermind import __version__, app
 from ledgermind.config import DEFAULT_CONFIG_PATH, DEFAULT_ENV_PATH, load_config_or_exit
-from ledgermind.db.migrate import DEFAULT_DB_PATH
+from ledgermind.db.migrate import DEFAULT_DB_PATH, MigrationError, open_database
 from ledgermind.jobs import utc_now
 from ledgermind.logging_setup import DEFAULT_LOG_DIR, setup_logging
 from ledgermind.status import StatusError, format_status, read_status
@@ -45,6 +48,8 @@ def main(
         return _status(config_path, env_path, db_path)
     if args.command == "market":
         return _market(config_path, env_path, args.symbols)
+    if args.command == "map-tokens":
+        return _map_tokens(config_path, env_path, db_path)
     parser.print_help(sys.stderr)
     return 2
 
@@ -66,6 +71,11 @@ def _parser() -> argparse.ArgumentParser:
         nargs="*",
         metavar="PAIR",
         help="pairs to show, e.g. BTCUSDT (default: BTC, ETH, SOL, JUP and PEPE against USDT)",
+    )
+    commands.add_parser(
+        "map-tokens",
+        help="find each coin's contract on the configured chains and save them (needs the "
+        "Binance key)",
     )
     return parser
 
@@ -95,4 +105,33 @@ def _market(config_path: Path, env_path: Path, symbols: list[str]) -> int:
         print(f"Binance error: {exc}", file=sys.stderr)
         return 1
     print(format_market_check(check))
+    return 0
+
+
+def _map_tokens(config_path: Path, env_path: Path, db_path: Path) -> int:
+    config = load_config_or_exit(config_path, env_path)
+    setup_logging(config.settings.logging, None)  # console only: never touch the log file
+    # Imported here: ccxt takes a few seconds to import, which `status` shouldn't pay for.
+    from ledgermind.sources.binance_market import BinanceError
+    from ledgermind.universe.contracts import (
+        fetch_token_contracts,
+        format_mapping,
+        save_token_contracts,
+    )
+
+    try:
+        mapping = asyncio.run(fetch_token_contracts(config.settings, config.secrets))
+    except BinanceError as exc:
+        print(f"Binance error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        conn = open_database(db_path)
+    except MigrationError as exc:
+        print(f"Database error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        saved = save_token_contracts(conn, mapping, utc_now())
+    finally:
+        conn.close()
+    print(format_mapping(mapping, config.settings.universe.chains, saved))
     return 0

@@ -11,6 +11,7 @@ from ledgermind.config import (
     LoggingSettings,
     Secrets,
     Settings,
+    UniverseSettings,
     load_config,
     load_config_or_exit,
 )
@@ -21,7 +22,6 @@ SECRET_ENV_VARS = (
     "BINANCE_API_SECRET",
     "NOTION_TOKEN",
     "NOTION_DATABASE_ID",
-    "COINGECKO_API_KEY",
 )
 
 
@@ -300,6 +300,63 @@ def test_unknown_binance_key_is_rejected(tmp_path: Path) -> None:
     assert "binance.base_ur" in str(excinfo.value)
 
 
+# --- universe section ------------------------------------------------------------------
+
+
+def test_universe_defaults_to_the_big_five_chains(tmp_path: Path) -> None:
+    config = load(tmp_path, "")
+
+    assert config.settings.universe == UniverseSettings()
+    assert config.settings.universe.chains == ("bsc", "eth", "solana", "base", "arbitrum")
+
+
+def test_universe_chains_load(tmp_path: Path) -> None:
+    config = load(tmp_path, '[universe]\nchains = ["solana", "polygon_pos"]\n')
+
+    assert config.settings.universe.chains == ("solana", "polygon_pos")
+
+
+@pytest.mark.parametrize("chain", ["etherium", "ETH", "ethereum", "binance-smart-chain", " eth"])
+def test_an_unknown_chain_is_rejected_with_the_choices(tmp_path: Path, chain: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f'[universe]\nchains = ["{chain}"]\n')
+
+    message = str(excinfo.value)
+    assert "universe.chains" in message
+    assert repr(chain) in message
+    for known in ("arbitrum", "avax", "base", "bsc", "eth", "optimism", "polygon_pos", "solana"):
+        assert known in message
+
+
+def test_an_empty_chain_list_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, "[universe]\nchains = []\n")
+
+    assert "universe.chains" in str(excinfo.value)
+
+
+def test_a_chain_listed_twice_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, '[universe]\nchains = ["eth", "bsc", "eth"]\n')
+
+    assert "universe.chains" in str(excinfo.value)
+    assert "eth" in str(excinfo.value)
+
+
+def test_chains_must_be_a_list(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, '[universe]\nchains = "eth"\n')
+
+    assert "universe.chains" in str(excinfo.value)
+
+
+def test_unknown_universe_key_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, '[universe]\nchain = ["eth"]\n')
+
+    assert "universe.chain" in str(excinfo.value)
+
+
 # --- committed templates stay in sync with the code ------------------------------------
 
 
@@ -338,7 +395,6 @@ def test_secrets_are_optional(tmp_path: Path) -> None:
     assert config.secrets.binance_api_secret is None
     assert config.secrets.notion_token is None
     assert config.secrets.notion_database_id is None
-    assert config.secrets.coingecko_api_key is None
 
 
 def test_secrets_are_read_from_env_file(tmp_path: Path) -> None:

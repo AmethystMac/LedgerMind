@@ -18,10 +18,18 @@ max_file_bytes = 5_000_000
 backup_count = 5
 
 [binance]
-# Binance's public API, used for prices and each pair's trading rules (no API key needed).
+# Binance's API: prices and each pair's trading rules (no key needed), and each coin's contract
+# addresses (needs the read-only key in .env).
 base_url = "https://api.binance.com"
 # Give up on a request after this many seconds (more than 0, at most 60).
 timeout_seconds = 10
 # Binance allows 6000 "request weight" a minute per IP and bans IPs that keep going over.
 # The bot waits for the next minute rather than go past this budget (100 to 6000).
 weight_budget_per_minute = 3000
+
+[universe]
+# Blockchains to watch, as GeckoTerminal names them. Coins are traded on Binance, but only
+# coins with a contract on one of these chains can be followed on-chain. Each extra chain
+# spreads the free API budget thinner. Choose from: "bsc" (BNB Chain), "eth" (Ethereum),
+# "solana", "base", "arbitrum", "polygon_pos", "optimism", "avax" (Avalanche C-Chain).
+chains = ["bsc", "eth", "solana", "base", "arbitrum"]

@@ -1,4 +1,7 @@
-"""Binance public market data: each pair's trading rules, best bid/ask and 24h tickers.
+"""Binance market data: each pair's trading rules, best bid/ask, 24h tickers and the coin list.
+
+The coin list (each coin's networks and contract addresses) is a signed call and needs an API key;
+read-only is enough. Everything else is public.
 
 Built on ccxt's async Binance client so later work (signed account calls, live orders) shares the
 same connection, throttling and request signing. Only Binance's raw endpoints are called here:
@@ -18,8 +21,9 @@ Rate limits (Binance counts "request weight" per IP per minute and bans IPs that
 
 Logging: one line per call (endpoint, HTTP status, time taken including ccxt's spacing between
 calls, item count, weight used).
-Response bodies are never logged, and errors raised here never chain ccxt's exception, whose
-message holds the whole body. ccxt's own debug log (bodies, plus request headers once an API key
+Response bodies are never logged (the coin list also holds the account's balances), and errors
+raised here never chain ccxt's exception, whose message holds the whole body. The API key and
+secret are never logged. ccxt's own debug log (bodies, plus request headers once an API key
 is set) is capped at INFO.
 """
 
@@ -36,6 +40,7 @@ from typing import Any, Self
 
 import ccxt
 import ccxt.async_support as ccxt_async
+from pydantic import SecretStr
 
 from ledgermind.config import BinanceSettings
 
@@ -46,6 +51,7 @@ logging.getLogger("ccxt").setLevel(logging.INFO)
 
 QUOTE_ASSET = "USDT"
 API_PATH = "/api/v3"
+SAPI_PATH = "/sapi/v1"
 WEIGHT_HEADER = "x-mbx-used-weight-1m"
 RETRY_AFTER_HEADER = "retry-after"
 
@@ -62,6 +68,14 @@ MAX_ERROR_DETAIL_CHARS = 200
 EXCHANGE_INFO_WEIGHT = 20
 BOOK_TICKER_ONE_WEIGHT = 2
 BOOK_TICKER_MANY_WEIGHT = 4
+# A /sapi call, counted against the same budget to stay on the safe side.
+COIN_LIST_WEIGHT = 10
+
+# Binance codes for a key that's wrong, unknown or not allowed, and for a clock that's off.
+_KEY_ERROR_CODES = frozenset({-2014, -2015, -1022})
+_TIMESTAMP_ERROR_CODE = -1021
+KEY_HINT = "check BINANCE_API_KEY and BINANCE_API_SECRET in .env"
+CLOCK_HINT = "this machine's clock is out of step with Binance; check that it syncs (timedatectl)"
 
 Clock = Callable[[], datetime]
 Sleep = Callable[[float], Awaitable[None]]
@@ -126,6 +140,23 @@ class Ticker24h:
     close_at: datetime
 
 
+@dataclass(frozen=True)
+class CoinNetwork:
+    """One network a coin can be deposited on, with the coin's contract there."""
+
+    network: str  # Binance's name, e.g. BSC, ETH, SOL
+    contract_address: str  # as Binance sends it; empty for a native coin on its own chain
+
+
+@dataclass(frozen=True)
+class CoinInfo:
+    """A coin on Binance and the networks it lives on."""
+
+    coin: str  # e.g. JUP (the base asset of JUPUSDT)
+    name: str  # e.g. Jupiter
+    networks: tuple[CoinNetwork, ...]
+
+
 # --- errors ----------------------------------------------------------------------------
 
 
@@ -160,6 +191,10 @@ class BinanceBannedError(BinanceRateLimitError):
 
 class BinanceDataError(BinanceError):
     """Binance answered, but the data can't be used safely (e.g. a zero or crossed price)."""
+
+
+class BinanceKeyMissingError(BinanceError):
+    """A signed call was asked for, but no API key and secret were given. Nothing was sent."""
 
 
 # --- the client ------------------------------------------------------------------------
@@ -217,16 +252,26 @@ class BinanceMarket:
         self,
         settings: BinanceSettings,
         *,
+        api_key: SecretStr | None = None,
+        api_secret: SecretStr | None = None,
         now: Clock = _utc_now,
         sleep: Sleep = asyncio.sleep,
     ) -> None:
         self._settings = settings
         self._now = now
         self._sleep = sleep
-        self._exchange = _Binance(
-            {"enableRateLimit": True, "timeout": round(settings.timeout_seconds * 1000)}
-        )
+        options: dict[str, Any] = {
+            "enableRateLimit": True,
+            "timeout": round(settings.timeout_seconds * 1000),
+        }
+        self._has_key = api_key is not None and api_secret is not None
+        if api_key is not None and api_secret is not None:
+            # Only signed calls send them; public endpoints go out without the key.
+            options["apiKey"] = api_key.get_secret_value()
+            options["secret"] = api_secret.get_secret_value()
+        self._exchange = _Binance(options)
         self._exchange.urls["api"]["public"] = settings.base_url + API_PATH
+        self._exchange.urls["api"]["sapi"] = settings.base_url + SAPI_PATH
         self._lock = asyncio.Lock()
         self._used_weight = 0
         self._weight_window: datetime | None = None
@@ -347,6 +392,42 @@ class BinanceMarket:
         _require_all(wanted, tickers, "ticker/24hr")
         return {symbol: tickers[symbol] for symbol in wanted}
 
+    async def coin_networks(self) -> dict[str, CoinInfo]:
+        """Every coin this account can deposit, with its networks and contracts, by coin.
+
+        Signed call: needs the API key and secret (read-only is enough). A coin entry that can't
+        be used is skipped with a warning; an empty list is an error, so a format change can't
+        look like "no coin has a contract any more".
+        """
+        if not self._has_key:
+            raise BinanceKeyMissingError(
+                "Binance coin list needs an API key: set BINANCE_API_KEY and BINANCE_API_SECRET "
+                "in .env (a read-only key is enough)"
+            )
+        data = await self._call(
+            "capital/config/getall",
+            self._exchange.sapi_get_capital_config_getall,
+            {},
+            COIN_LIST_WEIGHT,
+        )
+        if not isinstance(data, list):
+            raise BinanceDataError("Binance capital/config/getall: unexpected reply", status=200)
+        coins: dict[str, CoinInfo] = {}
+        for entry in data:
+            try:
+                info = _parse_coin(entry)
+            except _UnusableError as exc:
+                name = entry.get("coin") if isinstance(entry, dict) else None
+                logger.warning("Binance capital/config/getall: skipped %s: %s", name, exc)
+                continue
+            coins[info.coin] = info
+        if not coins:
+            raise BinanceDataError(
+                "Binance capital/config/getall: no coins in the reply (has the format changed?)",
+                status=200,
+            )
+        return coins
+
     # --- one call, with rate limits and errors -----------------------------------------
 
     async def _call(
@@ -420,6 +501,10 @@ class BinanceMarket:
         else:
             code, detail = _error_detail(raw)
             message = f"{prefix}: HTTP {raw.status}{detail} ({elapsed_ms} ms)"
+            if raw.status == 401 or code in _KEY_ERROR_CODES:
+                message += f"; {KEY_HINT}"
+            elif code == _TIMESTAMP_ERROR_CODE:
+                message += f"; {CLOCK_HINT}"
             if raw.status in (418, 429):
                 banned = raw.status == 418
                 default = DEFAULT_BAN_SECONDS if banned else DEFAULT_RATE_LIMIT_SECONDS
@@ -573,6 +658,27 @@ def _parse_ticker(row: Any) -> Ticker24h:
         open_at=_epoch_ms(row.get("openTime"), "openTime"),
         close_at=_epoch_ms(row.get("closeTime"), "closeTime"),
     )
+
+
+def _parse_coin(entry: Any) -> CoinInfo:
+    if not isinstance(entry, dict):
+        raise _UnusableError("not an object")
+    coin = _text(entry.get("coin"), "coin")
+    name = entry.get("name")
+    network_list = entry.get("networkList")
+    if not isinstance(network_list, list):
+        raise _UnusableError("no networkList")
+    networks = []
+    for item in network_list:
+        network = item.get("network") if isinstance(item, dict) else None
+        if not isinstance(network, str) or not network:
+            logger.warning(
+                "Binance capital/config/getall: %s: skipped a network without a name", coin
+            )
+            continue
+        address = item.get("contractAddress")
+        networks.append(CoinNetwork(network, address if isinstance(address, str) else ""))
+    return CoinInfo(coin=coin, name=name if isinstance(name, str) else "", networks=tuple(networks))
 
 
 def _decimal(value: Any, name: str) -> Decimal:

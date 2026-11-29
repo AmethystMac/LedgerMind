@@ -1,11 +1,14 @@
-"""Binance public market data: pair rules, best bid/ask, 24h tickers, rate limits, errors.
+"""Binance market data: pair rules, bid/ask, 24h tickers, the coin list, rate limits, errors.
 
 Every test talks to a fake Binance on localhost (see conftest.py) through the real ccxt client,
 using responses recorded from the live API and trimmed to a few pairs.
 """
 
 import asyncio
+import contextlib
 import copy
+import hashlib
+import hmac
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import fields
@@ -14,6 +17,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
 
 from fake_binance import FakeBinance, load_fixture
 from ledgermind.config import BinanceSettings
@@ -21,10 +25,13 @@ from ledgermind.sources.binance_market import (
     BinanceBannedError,
     BinanceDataError,
     BinanceError,
+    BinanceKeyMissingError,
     BinanceMarket,
     BinanceRateLimitError,
     BinanceRequestError,
     BinanceUnavailableError,
+    CoinInfo,
+    CoinNetwork,
     Quote,
     SymbolRules,
     Ticker24h,
@@ -616,3 +623,220 @@ def test_response_bodies_are_never_logged_even_at_debug(
 
     assert "BODY-MARKER-91c2" not in caplog.text
     assert "minNotional" not in caplog.text
+
+
+# --- coin list with networks and contracts (signed) ------------------------------------
+
+COIN_LIST = "/sapi/v1/capital/config/getall"
+API_KEY = "test-key-7f3a19"
+API_SECRET = "test-secret-c0ffee42"
+JUP_SOLANA = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+
+
+def coin_networks_from(
+    fake: FakeBinance,
+    body: Any = None,
+    *,
+    api_key: str | None = API_KEY,
+    api_secret: str | None = API_SECRET,
+    **reply: Any,
+) -> dict[str, CoinInfo]:
+    if body is None and not reply:
+        reply = {"fixture": "binance/capital_config_getall.json"}
+    fake.reply(COIN_LIST, body, **reply)
+    clock = FakeTime()
+
+    async def main() -> dict[str, CoinInfo]:
+        async with BinanceMarket(
+            settings_for(fake),
+            api_key=SecretStr(api_key) if api_key is not None else None,
+            api_secret=SecretStr(api_secret) if api_secret is not None else None,
+            now=clock.now,
+            sleep=clock.sleep,
+        ) as market:
+            return await market.coin_networks()
+
+    return asyncio.run(main())
+
+
+def test_coin_networks_lists_each_coin_with_its_name_and_networks(
+    fake_binance: FakeBinance,
+) -> None:
+    coins = coin_networks_from(fake_binance)
+
+    assert set(coins) == {"BTC", "ETH", "SOL", "JUP", "PEPE", "BNB", "ICP"}
+    jup = coins["JUP"]
+    assert jup == CoinInfo(coin="JUP", name="Jupiter", networks=(CoinNetwork("SOL", JUP_SOLANA),))
+    assert [n.network for n in coins["BTC"].networks] == [
+        "BSC",
+        "BTC",
+        "SEGWITBTC",
+        "ETH",
+        "LIGHTNING",
+    ]
+
+
+def test_a_native_network_has_an_empty_contract(fake_binance: FakeBinance) -> None:
+    coins = coin_networks_from(fake_binance)
+
+    assert CoinNetwork("ICP", "") in coins["ICP"].networks
+    assert CoinNetwork("BSC", "") in coins["BNB"].networks
+
+
+@pytest.mark.parametrize("value", [None, "MISSING"])
+def test_a_missing_or_null_contract_counts_as_empty(fake_binance: FakeBinance, value: Any) -> None:
+    network: dict[str, Any] = {"network": "SOL", "coin": "JUP"}
+    if value is None:
+        network["contractAddress"] = None
+    body = [{"coin": "JUP", "name": "Jupiter", "networkList": [network]}]
+
+    coins = coin_networks_from(fake_binance, body)
+
+    assert coins["JUP"].networks == (CoinNetwork("SOL", ""),)
+
+
+def test_the_request_is_signed_with_the_key_and_secret(fake_binance: FakeBinance) -> None:
+    coin_networks_from(fake_binance)
+
+    [request] = fake_binance.requests_to(COIN_LIST)
+    assert request.headers["x-mbx-apikey"] == API_KEY
+    assert "timestamp" in request.query
+    message, _, signature = request.raw_query.rpartition("&signature=")
+    expected = hmac.new(API_SECRET.encode(), message.encode(), hashlib.sha256).hexdigest()
+    assert signature == expected
+
+
+@pytest.mark.parametrize(
+    ("api_key", "api_secret"), [(None, None), (API_KEY, None), (None, API_SECRET)]
+)
+def test_without_key_and_secret_nothing_is_sent(
+    fake_binance: FakeBinance, api_key: str | None, api_secret: str | None
+) -> None:
+    with pytest.raises(BinanceKeyMissingError) as excinfo:
+        coin_networks_from(fake_binance, api_key=api_key, api_secret=api_secret)
+
+    assert "BINANCE_API_KEY" in str(excinfo.value)
+    assert "BINANCE_API_SECRET" in str(excinfo.value)
+    assert fake_binance.requests == []
+
+
+def test_a_rejected_key_gives_a_clear_error(fake_binance: FakeBinance) -> None:
+    with pytest.raises(BinanceRequestError) as excinfo:
+        coin_networks_from(
+            fake_binance,
+            {"code": -2015, "msg": "Invalid API-key, IP, or permissions for action."},
+            status=401,
+        )
+
+    assert excinfo.value.status == 401
+    assert excinfo.value.code == -2015
+    message = str(excinfo.value)
+    assert "HTTP 401" in message
+    assert "BINANCE_API_KEY" in message
+    assert len(fake_binance.requests_to(COIN_LIST)) == 1
+
+
+def test_a_clock_out_of_step_with_binance_gives_a_clear_error(fake_binance: FakeBinance) -> None:
+    with pytest.raises(BinanceRequestError) as excinfo:
+        coin_networks_from(
+            fake_binance,
+            {"code": -1021, "msg": "Timestamp for this request is outside of the recvWindow."},
+            status=400,
+        )
+
+    assert excinfo.value.code == -1021
+    assert "clock" in str(excinfo.value)
+
+
+def test_server_errors_on_the_coin_list_fail_at_once(fake_binance: FakeBinance) -> None:
+    with pytest.raises(BinanceUnavailableError):
+        coin_networks_from(fake_binance, {"code": -1001, "msg": "Internal error."}, status=503)
+
+    assert len(fake_binance.requests_to(COIN_LIST)) == 1
+
+
+def test_the_coin_list_call_logs_one_line_with_its_weight(
+    fake_binance: FakeBinance, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=LOGGER)
+
+    coin_networks_from(fake_binance)
+
+    [record] = [r for r in caplog.records if r.name == LOGGER]
+    message = record.getMessage()
+    assert "capital/config/getall" in message
+    assert "HTTP 200" in message
+    assert "7 items" in message
+    assert "weight ~10/min" in message
+
+
+@pytest.mark.parametrize("status", [200, 401])
+def test_key_secret_and_body_never_reach_the_logs_even_at_debug(
+    fake_binance: FakeBinance, caplog: pytest.LogCaptureFixture, status: int
+) -> None:
+    """The reply also holds the account's balances, so it must stay out of the logs too."""
+    caplog.set_level(logging.DEBUG)
+    body = load_fixture("binance/capital_config_getall.json")
+    body[0]["free"] = "BALANCE-MARKER-5d1e"
+    if status != 200:
+        body = {"code": -2015, "msg": "Invalid API-key, IP, or permissions for action."}
+
+    with contextlib.suppress(BinanceError):
+        coin_networks_from(fake_binance, body, status=status)
+
+    assert API_KEY not in caplog.text
+    assert API_SECRET not in caplog.text
+    assert "BALANCE-MARKER-5d1e" not in caplog.text
+    assert "networkList" not in caplog.text
+
+
+def test_public_calls_never_send_the_key(fake_binance: FakeBinance) -> None:
+    fake_binance.reply(BOOK_TICKER, fixture="binance/book_ticker_btcusdt.json")
+    clock = FakeTime()
+
+    async def main() -> None:
+        async with BinanceMarket(
+            settings_for(fake_binance),
+            api_key=SecretStr(API_KEY),
+            api_secret=SecretStr(API_SECRET),
+            now=clock.now,
+            sleep=clock.sleep,
+        ) as market:
+            await market.book_ticker("BTCUSDT")
+
+    asyncio.run(main())
+
+    [request] = fake_binance.requests
+    assert "x-mbx-apikey" not in request.headers
+    assert "signature" not in request.query
+
+
+def test_unusable_coin_entries_are_skipped_with_a_warning(
+    fake_binance: FakeBinance, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = [
+        {"coin": "JUP", "name": "Jupiter", "networkList": [{"network": "SOL"}]},
+        {"name": "No coin field", "networkList": []},
+        {"coin": "NOLIST", "name": "No network list"},
+        "not an object",
+        {
+            "coin": "HALF",
+            "name": "One good network",
+            "networkList": [{"contractAddress": "0xabc"}, {"network": "ETH"}],
+        },
+    ]
+
+    coins = coin_networks_from(fake_binance, body)
+
+    assert set(coins) == {"JUP", "HALF"}
+    assert coins["HALF"].networks == (CoinNetwork("ETH", ""),)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("NOLIST" in w for w in warnings)
+    assert len(warnings) >= 3
+
+
+@pytest.mark.parametrize("body", [[], {"code": 0}])
+def test_an_empty_or_odd_coin_list_is_an_error(fake_binance: FakeBinance, body: Any) -> None:
+    """Never let a format change look like "no coin has a contract any more"."""
+    with pytest.raises(BinanceDataError):
+        coin_networks_from(fake_binance, body)

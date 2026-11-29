@@ -69,11 +69,25 @@ Create your settings. The bot refuses to start without `config.toml`:
 cp config.example.toml config.toml
 ```
 
-API keys go in `.env`, but only once a feature needs them (none do yet):
+API keys go in `.env`. For now the bot needs only a **read-only** Binance API key (it looks up
+which on-chain contract each coin has). Create one on Binance with only "Enable Reading" ticked,
+then:
 
 ```bash
 cp .env.example .env
 ```
+
+and fill in `BINANCE_API_KEY` and `BINANCE_API_SECRET`. Never give this key trading or
+withdrawal permission. Check that it works and fill the bot's list of coins:
+
+```bash
+uv run python -m ledgermind map-tokens
+```
+
+It prints how many Binance coins were matched to a contract on each blockchain in `config.toml`
+(`[universe] chains`) and saves them in the database. Running it again just refreshes the list.
+An HTTP 401 error means the key or secret is wrong; a "clock" error means the laptop's time is
+off (step 2).
 
 Always run the bot's commands from the project folder: that's where it looks for
 `config.toml`, `.env`, `data/` and `logs/`.
@@ -195,6 +209,7 @@ tail -n 50 logs/ledgermind.log
    last output.
 3. `tail -n 100 logs/ledgermind.log`: look for `ERROR` or a traceback.
 4. `uv run python -m ledgermind market`: can the laptop reach Binance?
+   `uv run python -m ledgermind map-tokens`: does the API key still work?
 5. Restart: Ctrl+C in tmux (if it's still running), then `uv run python -m ledgermind run`.
 
 Don't open the database with the system `sqlite3` tool: on CentOS Stream 9 it's too old for

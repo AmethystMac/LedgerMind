@@ -123,3 +123,29 @@ def _job_run(row: tuple[object, ...]) -> JobRun:
         items_processed=items_processed,
         error_text=error_text,
     )
+
+
+# --- tokens ----------------------------------------------------------------------------
+
+
+def upsert_token(
+    conn: sqlite3.Connection,
+    *,
+    binance_symbol: str,
+    base_asset: str,
+    chain: str,
+    contract_address: str,
+    updated_at: datetime,
+) -> None:
+    """Add the token at (``chain``, ``contract_address``), or refresh it and mark it active.
+
+    ``decimals`` is left as it is: it comes from another source.
+    """
+    conn.execute(
+        "INSERT INTO tokens (binance_symbol, base_asset, chain, contract_address, active, "
+        "updated_at) VALUES (?, ?, ?, ?, 1, ?) "
+        "ON CONFLICT (chain, contract_address) DO UPDATE SET "
+        "binance_symbol = excluded.binance_symbol, base_asset = excluded.base_asset, "
+        "active = 1, updated_at = excluded.updated_at",
+        (binance_symbol, base_asset, chain, contract_address, to_db_time(updated_at)),
+    )

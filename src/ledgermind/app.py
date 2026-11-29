@@ -6,7 +6,8 @@ previous process left open, starts the scheduler, and on a stop request lets run
 finish (up to a grace period) before closing everything.
 
 Jobs are ``async`` functions and run on the event loop, the same thread that owns the database
-connection, so they can share it.
+connection, so they can share it. They also share one GeckoTerminal client, whose rate limit
+covers every call any job makes.
 """
 
 import asyncio
@@ -17,9 +18,10 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import FrameType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.base import BaseTrigger
@@ -32,9 +34,13 @@ from ledgermind.db.repo import close_interrupted_job_runs
 from ledgermind.jobs import Job, heartbeat, run_recorded, utc_now
 from ledgermind.logging_setup import DEFAULT_LOG_DIR, setup_logging
 
+if TYPE_CHECKING:
+    from ledgermind.sources.geckoterminal import GeckoTerminal
+
 logger = logging.getLogger(__name__)
 
 HEARTBEAT_INTERVAL_SECONDS = 60
+UNIVERSE_INTERVAL_HOURS = 24
 # A run that starts this late (e.g. after the machine slept) still runs; later than that it's
 # skipped and the next one is waited for. Missed runs of the same job are merged into one.
 MISFIRE_GRACE_SECONDS = 30
@@ -53,13 +59,25 @@ class ScheduledJob:
     run_at_start: bool = True
 
 
-def default_jobs() -> list[ScheduledJob]:
-    """The jobs the app runs. Later phases add theirs here."""
+def default_jobs(
+    conn: sqlite3.Connection, config: AppConfig, gecko: "GeckoTerminal"
+) -> list[ScheduledJob]:
+    """The jobs the app runs, sharing ``conn`` and ``gecko``. Later phases add theirs here."""
+    # Imported here: ccxt takes seconds to import, which `status` (it imports this module)
+    # shouldn't pay for. Here it's paid once at start-up, before any job runs.
+    from ledgermind.universe.job import refresh_universe
+
+    settings, secrets = config.settings, config.secrets
     return [
         ScheduledJob(
             "heartbeat",
             heartbeat,
             IntervalTrigger(seconds=HEARTBEAT_INTERVAL_SECONDS, timezone=UTC),
+        ),
+        ScheduledJob(
+            "universe",
+            partial(refresh_universe, conn, settings, secrets, gecko),
+            IntervalTrigger(hours=UNIVERSE_INTERVAL_HOURS, timezone=UTC),
         ),
     ]
 
@@ -114,15 +132,21 @@ async def run_app(
                 config.settings.mode,
                 db_path,
             )
-            running: set[asyncio.Task[None]] = set()
-            scheduler = _build_scheduler()
-            for job in default_jobs() if jobs is None else jobs:
-                _add_job(scheduler, conn, job, running)
-            scheduler.start()
-            try:
-                await stop.wait()
-            finally:
-                await _shutdown(scheduler, running, shutdown_grace_seconds)
+            from ledgermind.sources.geckoterminal import GeckoTerminal
+
+            settings = config.settings
+            async with GeckoTerminal(
+                settings.geckoterminal, settings.do_not_edit.geckoterminal
+            ) as gecko:
+                running: set[asyncio.Task[None]] = set()
+                scheduler = _build_scheduler()
+                for job in default_jobs(conn, config, gecko) if jobs is None else jobs:
+                    _add_job(scheduler, conn, job, running)
+                scheduler.start()
+                try:
+                    await stop.wait()
+                finally:
+                    await _shutdown(scheduler, running, shutdown_grace_seconds)
         finally:
             conn.close()
     logger.info("LedgerMind stopped cleanly")

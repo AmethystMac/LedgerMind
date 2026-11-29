@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from fake_binance import FakeBinance
+from fake_binance import FakeBinance, load_fixture
 from ledgermind import __version__, app
 from ledgermind.cli import main
 from ledgermind.db.migrate import open_database
@@ -353,6 +353,56 @@ def test_map_tokens_twice_updates_instead_of_duplicating(
     assert len(token_rows(map_paths["db_path"])) == 6
 
 
+def test_map_tokens_switches_off_coins_binance_no_longer_lists(
+    map_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reply_binance_coins(fake_binance)
+    assert main(["map-tokens"], **map_paths) == 0
+    capsys.readouterr()
+    exchange_info = load_fixture("binance/exchange_info.json")
+    exchange_info["symbols"] = [s for s in exchange_info["symbols"] if s["symbol"] != "PEPEUSDT"]
+    fake_binance.reply(EXCHANGE_INFO, exchange_info)
+    fake_binance.reply(COIN_LIST, fixture="binance/capital_config_getall.json")
+
+    assert main(["map-tokens"], **map_paths) == 0
+
+    conn = sqlite3.connect(map_paths["db_path"])
+    try:
+        off = conn.execute("SELECT binance_symbol FROM tokens WHERE active = 0").fetchall()
+    finally:
+        conn.close()
+    assert off == [("PEPEUSDT",)]
+    out = capsys.readouterr().out
+    assert "1 switched off" in out
+    assert "PEPEUSDT (eth)" in out
+
+
+def test_map_tokens_refuses_an_empty_mapping_and_changes_nothing(
+    map_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reply_binance_coins(fake_binance)
+    assert main(["map-tokens"], **map_paths) == 0
+    fake_binance.reply(EXCHANGE_INFO, fixture="binance/exchange_info.json")
+    # A coin list Binance sends fine, but with no contract on the configured chains.
+    no_contracts = [
+        c for c in load_fixture("binance/capital_config_getall.json") if c["coin"] == "ICP"
+    ]
+    fake_binance.reply(COIN_LIST, no_contracts)
+    capsys.readouterr()
+
+    code = main(["map-tokens"], **map_paths)
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "no contracts" in err
+    assert "Traceback" not in err
+    conn = sqlite3.connect(map_paths["db_path"])
+    try:
+        assert conn.execute("SELECT count(*) FROM tokens WHERE active = 1").fetchone() == (6,)
+    finally:
+        conn.close()
+
+
 def test_map_tokens_lists_the_pairs_without_a_contract(
     map_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -550,13 +600,30 @@ def last_heartbeat_finished(db_path: Path) -> bool:
     return row[0] > 0
 
 
+def test_importing_the_cli_does_not_load_the_slow_api_libraries() -> None:
+    # ccxt takes seconds to import; `status` must not pay for it (or for httpx).
+    check = "import sys, ledgermind.cli; print(sorted({'ccxt', 'httpx'} & set(sys.modules)))"
+    result = subprocess.run(
+        [sys.executable, "-c", check], capture_output=True, text=True, timeout=TIMEOUT, check=True
+    )
+
+    assert result.stdout.strip() == "[]"
+
+
 def ledgermind(*args: str) -> list[str]:
     return [sys.executable, "-m", "ledgermind", *args]
 
 
 @POSIX_ONLY
-def test_status_works_while_run_is_running(tmp_path: Path) -> None:
-    (tmp_path / "config.toml").write_text('mode = "paper"\n', encoding="utf-8")
+def test_status_works_while_run_is_running(tmp_path: Path, closed_port_url: str) -> None:
+    # Binance and GeckoTerminal lead nowhere, so the universe job run at start stays offline.
+    (tmp_path / "config.toml").write_text(
+        'mode = "paper"\n'
+        f'[binance]\nbase_url = "{closed_port_url}"\n'
+        f'[geckoterminal]\nbase_url = "{closed_port_url}/api/v2"\n'
+        "[do_not_edit.geckoterminal]\nretry_waits_seconds = []\n",
+        encoding="utf-8",
+    )
     db_path = tmp_path / "data" / "ledgermind.db"
     log_file = tmp_path / "logs" / "ledgermind.log"
     bot = subprocess.Popen(

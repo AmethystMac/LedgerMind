@@ -29,7 +29,9 @@ from ledgermind.sources.binance_market import (
 )
 from ledgermind.universe.contracts import (
     ContractMapping,
+    EmptyMappingError,
     TokenContract,
+    TokenSave,
     fetch_token_contracts,
     map_contracts,
     save_token_contracts,
@@ -375,13 +377,13 @@ def mapping_of(*contracts: TokenContract) -> ContractMapping:
 
 
 def test_save_writes_one_tokens_row_per_contract(db: sqlite3.Connection) -> None:
-    saved = save_token_contracts(
+    result = save_token_contracts(
         db,
         mapping_of(contract("BTCUSDT", "bsc", BTCB_BSC), contract("JUPUSDT", "solana", JUP_SOL)),
         T0,
     )
 
-    assert saved == 2
+    assert result == TokenSave(saved=2, switched_off=(), pools_switched_off=0)
     assert token_rows(db) == [
         ("BTCUSDT", "BTC", "bsc", BTCB_BSC, None, 1, repo.to_db_time(T0)),
         ("JUPUSDT", "JUP", "solana", JUP_SOL, None, 1, repo.to_db_time(T0)),
@@ -424,4 +426,125 @@ def test_a_failed_save_writes_nothing(
         )
 
     assert token_rows(db) == []
+    assert not db.in_transaction
+
+
+# --- switching off tokens that are gone ------------------------------------------------
+
+LATER = T0 + timedelta(days=1)
+JUP_POOL = "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg"
+PEPE_POOL = "0x" + "c3" * 20
+
+
+def add_pool(conn: sqlite3.Connection, chain: str, token_address: str, pool_address: str) -> None:
+    [token_id] = conn.execute(
+        "SELECT id FROM tokens WHERE chain = ? AND contract_address = ?", (chain, token_address)
+    ).fetchone()
+    repo.upsert_pool(
+        conn,
+        token_id=token_id,
+        chain=chain,
+        pool_address=pool_address,
+        dex="some-dex",
+        liquidity_usd=Decimal(1_000_000),
+        updated_at=T0,
+    )
+
+
+def pool_rows(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
+    return conn.execute(
+        "SELECT pool_address, active, updated_at FROM pools ORDER BY pool_address"
+    ).fetchall()
+
+
+JUP_ROW = contract("JUPUSDT", "solana", JUP_SOL)
+PEPE_ROW = contract("PEPEUSDT", "eth", PEPE_ETH)
+
+
+def test_a_token_missing_from_the_new_mapping_is_switched_off(db: sqlite3.Connection) -> None:
+    save_token_contracts(db, mapping_of(JUP_ROW, PEPE_ROW), T0)
+
+    result = save_token_contracts(db, mapping_of(JUP_ROW), LATER)
+
+    assert result == TokenSave(saved=1, switched_off=(PEPE_ROW,), pools_switched_off=0)
+    assert token_rows(db) == [
+        ("JUPUSDT", "JUP", "solana", JUP_SOL, None, 1, repo.to_db_time(LATER)),
+        ("PEPEUSDT", "PEPE", "eth", PEPE_ETH, None, 0, repo.to_db_time(LATER)),
+    ]
+
+
+def test_the_pools_of_a_switched_off_token_are_switched_off(db: sqlite3.Connection) -> None:
+    save_token_contracts(db, mapping_of(JUP_ROW, PEPE_ROW), T0)
+    add_pool(db, "solana", JUP_SOL, JUP_POOL)
+    add_pool(db, "eth", PEPE_ETH, PEPE_POOL)
+
+    result = save_token_contracts(db, mapping_of(JUP_ROW), LATER)
+
+    assert result.pools_switched_off == 1
+    assert pool_rows(db) == [
+        (PEPE_POOL, 0, repo.to_db_time(LATER)),
+        (JUP_POOL, 1, repo.to_db_time(T0)),
+    ]
+
+
+def test_a_token_on_a_chain_no_longer_mapped_is_switched_off(db: sqlite3.Connection) -> None:
+    # e.g. "eth" was taken out of [universe] chains: the new mapping has nothing on it.
+    save_token_contracts(db, mapping_of(JUP_ROW, PEPE_ROW), T0)
+
+    result = save_token_contracts(db, mapping_of(JUP_ROW), LATER)
+
+    assert result.switched_off == (PEPE_ROW,)
+
+
+def test_a_switched_off_token_that_comes_back_is_switched_on_again(
+    db: sqlite3.Connection,
+) -> None:
+    save_token_contracts(db, mapping_of(JUP_ROW, PEPE_ROW), T0)
+    save_token_contracts(db, mapping_of(JUP_ROW), T0 + timedelta(hours=1))
+
+    result = save_token_contracts(db, mapping_of(JUP_ROW, PEPE_ROW), LATER)
+
+    assert result.switched_off == ()
+    assert [row[5] for row in token_rows(db)] == [1, 1]
+    assert len(token_rows(db)) == 2
+
+
+def test_tokens_already_switched_off_are_not_counted_again(db: sqlite3.Connection) -> None:
+    save_token_contracts(db, mapping_of(JUP_ROW, PEPE_ROW), T0)
+    save_token_contracts(db, mapping_of(JUP_ROW), T0 + timedelta(hours=1))
+
+    result = save_token_contracts(db, mapping_of(JUP_ROW), LATER)
+
+    assert result == TokenSave(saved=1, switched_off=(), pools_switched_off=0)
+    assert token_rows(db)[1][6] == repo.to_db_time(T0 + timedelta(hours=1))
+
+
+def test_an_empty_mapping_is_refused_and_changes_nothing(db: sqlite3.Connection) -> None:
+    save_token_contracts(db, mapping_of(JUP_ROW, PEPE_ROW), T0)
+    add_pool(db, "solana", JUP_SOL, JUP_POOL)
+    before = (token_rows(db), pool_rows(db))
+
+    with pytest.raises(EmptyMappingError, match="no contracts"):
+        save_token_contracts(db, mapping_of(), LATER)
+
+    assert (token_rows(db), pool_rows(db)) == before
+    assert not db.in_transaction
+
+
+def test_a_failed_switch_off_rolls_back_the_whole_save(
+    db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_token_contracts(db, mapping_of(JUP_ROW, PEPE_ROW), T0)
+    add_pool(db, "eth", PEPE_ETH, PEPE_POOL)
+    before = (token_rows(db), pool_rows(db))
+
+    def failing(*args: Any, **kwargs: Any) -> int:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(repo, "deactivate_pools_of_inactive_tokens", failing)
+
+    with pytest.raises(sqlite3.OperationalError):
+        save_token_contracts(db, mapping_of(JUP_ROW), LATER)
+
+    assert (token_rows(db), pool_rows(db)) == before
     assert not db.in_transaction

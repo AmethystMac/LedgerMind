@@ -8,7 +8,8 @@
   few pairs. It logs to the console only and doesn't touch the database.
 - ``map-tokens`` asks Binance (with the read-only API key from ``.env``) which contract each
   trading spot USDT pair's coin has on the configured chains, saves them in the ``tokens`` table
-  and prints a summary. It logs to the console only, so it's safe while the bot is running.
+  (switching off coins no longer listed, and their pools) and prints a summary. The bot's daily
+  universe job does the same. It logs to the console only, so it's safe while the bot is running.
 - ``find-pools`` asks GeckoTerminal for each saved token's biggest DEX pools, saves the ones to
   watch in the ``pools`` table and prints a summary. It runs at GeckoTerminal's slow free rate
   (about 5 minutes for every token with one pool each) and logs to the console only.
@@ -127,6 +128,7 @@ def _map_tokens(config_path: Path, env_path: Path, db_path: Path) -> int:
     # Imported here: ccxt takes a few seconds to import, which `status` shouldn't pay for.
     from ledgermind.sources.binance_market import BinanceError
     from ledgermind.universe.contracts import (
+        EmptyMappingError,
         fetch_token_contracts,
         format_mapping,
         save_token_contracts,
@@ -143,10 +145,13 @@ def _map_tokens(config_path: Path, env_path: Path, db_path: Path) -> int:
         print(f"Database error: {exc}", file=sys.stderr)
         return 1
     try:
-        saved = save_token_contracts(conn, mapping, utc_now())
+        save = save_token_contracts(conn, mapping, utc_now())
+    except EmptyMappingError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     finally:
         conn.close()
-    print(format_mapping(mapping, config.settings.universe.chains, saved))
+    print(format_mapping(mapping, config.settings.universe.chains, save))
     return 0
 
 

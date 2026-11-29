@@ -85,7 +85,9 @@ uv run python -m ledgermind map-tokens
 ```
 
 It prints how many Binance coins were matched to a contract on each blockchain in `config.toml`
-(`[universe] chains`) and saves them in the database. Running it again just refreshes the list.
+(`[universe] chains`) and saves them in the database. Running it again just refreshes the list:
+coins Binance no longer lists are switched off (kept in the database, but no longer followed),
+and so are their pools.
 An HTTP 401 error means the key or secret is wrong; a "clock" error means the laptop's time is
 off (step 2).
 
@@ -163,7 +165,11 @@ Inside tmux:
 uv run python -m ledgermind run
 ```
 
-You'll see a heartbeat line at start and then one every 60 seconds. To leave it running, detach
+You'll see a heartbeat line at start and then one every 60 seconds. The bot also refreshes its
+coins and pools (the same work as `map-tokens` and `find-pools`) once at start and then every
+24 hours: a `universe: ok` line about 5 minutes after start. That needs the Binance key in `.env`;
+without it, or if Binance or GeckoTerminal is down, you'll see one `universe: failed` line saying
+why, the bot keeps running, and the next day's run tries again. To leave it running, detach
 with **Ctrl+B, then D**. To come back later:
 
 ```bash

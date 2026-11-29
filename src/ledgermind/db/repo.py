@@ -177,6 +177,30 @@ def active_tokens(conn: sqlite3.Connection, chains: Sequence[str]) -> list[Token
     return [TokenRow(*row) for row in rows]
 
 
+def all_active_tokens(conn: sqlite3.Connection) -> list[TokenRow]:
+    """Active tokens on every chain, in the order they were added."""
+    rows = conn.execute(
+        "SELECT id, binance_symbol, base_asset, chain, contract_address FROM tokens "
+        "WHERE active = 1 ORDER BY id"
+    ).fetchall()
+    return [TokenRow(*row) for row in rows]
+
+
+def deactivate_tokens(
+    conn: sqlite3.Connection, token_ids: Collection[int], *, updated_at: datetime
+) -> int:
+    """Switch off the active tokens in ``token_ids``; return how many were switched off."""
+    ids = tuple(token_ids)
+    if not ids:
+        return 0
+    placeholders = ", ".join("?" for _ in ids)
+    cursor = conn.execute(
+        f"UPDATE tokens SET active = 0, updated_at = ? WHERE active = 1 AND id IN ({placeholders})",
+        (to_db_time(updated_at), *ids),
+    )
+    return cursor.rowcount
+
+
 # --- pools -----------------------------------------------------------------------------
 
 
@@ -214,5 +238,15 @@ def deactivate_pools(
     cursor = conn.execute(
         f"UPDATE pools SET active = 0, updated_at = ? WHERE token_id = ? AND active = 1{not_kept}",
         (stamp, token_id, *kept),
+    )
+    return cursor.rowcount
+
+
+def deactivate_pools_of_inactive_tokens(conn: sqlite3.Connection, *, updated_at: datetime) -> int:
+    """Switch off every active pool whose token is switched off; return how many."""
+    cursor = conn.execute(
+        "UPDATE pools SET active = 0, updated_at = ? WHERE active = 1 "
+        "AND token_id IN (SELECT id FROM tokens WHERE active = 0)",
+        (to_db_time(updated_at),),
     )
     return cursor.rowcount

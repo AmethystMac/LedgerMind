@@ -15,8 +15,11 @@ from ledgermind.db.repo import (
     JobRun,
     TokenRow,
     active_tokens,
+    all_active_tokens,
     close_interrupted_job_runs,
     deactivate_pools,
+    deactivate_pools_of_inactive_tokens,
+    deactivate_tokens,
     finish_job_run,
     from_db_time,
     last_successful_job_run,
@@ -383,6 +386,46 @@ def test_active_tokens_with_no_chains_is_empty(db: sqlite3.Connection) -> None:
     assert active_tokens(db, []) == []
 
 
+def test_all_active_tokens_lists_active_tokens_on_every_chain(db: sqlite3.Connection) -> None:
+    add_token(db, "JUPUSDT", "solana", JUP_SOL)
+    add_token(db, "UNIUSDT", "polygon_pos", ADDR)
+    add_token(db, "OLDUSDT", "eth", "0x" + "cd" * 20)
+    db.execute("UPDATE tokens SET active = 0 WHERE binance_symbol = 'OLDUSDT'")
+
+    assert all_active_tokens(db) == [
+        TokenRow(token_id(db, "solana", JUP_SOL), "JUPUSDT", "JUP", "solana", JUP_SOL),
+        TokenRow(token_id(db, "polygon_pos", ADDR), "UNIUSDT", "UNI", "polygon_pos", ADDR),
+    ]
+
+
+def test_deactivate_tokens_switches_off_only_the_given_tokens(db: sqlite3.Connection) -> None:
+    add_token(db, "JUPUSDT", "solana", JUP_SOL)
+    add_token(db, "UNIUSDT", "eth", ADDR)
+    uni = token_id(db, "eth", ADDR)
+
+    assert deactivate_tokens(db, [uni], updated_at=T1) == 1
+    assert [(row["binance_symbol"], row["active"], row["updated_at"]) for row in tokens(db)] == [
+        ("JUPUSDT", 1, to_db_time(T0)),
+        ("UNIUSDT", 0, to_db_time(T1)),
+    ]
+
+
+def test_deactivate_tokens_with_none_given_changes_nothing(db: sqlite3.Connection) -> None:
+    add_token(db)
+
+    assert deactivate_tokens(db, [], updated_at=T1) == 0
+    assert tokens(db)[0]["active"] == 1
+
+
+def test_deactivate_tokens_leaves_already_inactive_tokens_alone(db: sqlite3.Connection) -> None:
+    add_token(db)
+    jup = token_id(db, "solana", JUP_SOL)
+    deactivate_tokens(db, [jup], updated_at=T0)
+
+    assert deactivate_tokens(db, [jup], updated_at=T1) == 0
+    assert tokens(db)[0]["updated_at"] == to_db_time(T0)
+
+
 # --- pools: upsert_pool and deactivate_pools -------------------------------------------
 
 POOL_A = "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg"
@@ -497,3 +540,35 @@ def test_deactivate_pools_leaves_already_inactive_pools_alone(db: sqlite3.Connec
 
     assert deactivate_pools(db, token_id=jup, keep=[], updated_at=T1) == 0
     assert pools(db)[0]["updated_at"] == to_db_time(T0)
+
+
+def test_deactivate_pools_of_inactive_tokens_switches_off_only_their_pools(
+    db: sqlite3.Connection,
+) -> None:
+    sol_address = "So11111111111111111111111111111111111111112"
+    add_token(db)
+    add_token(db, "SOLUSDT", "solana", sol_address)
+    jup = token_id(db, "solana", JUP_SOL)
+    sol = token_id(db, "solana", sol_address)
+    add_pool(db, jup, POOL_A)
+    add_pool(db, jup, POOL_B)
+    add_pool(db, sol, "SolPool111111111111111111111111111111111111")
+    deactivate_pools(db, token_id=jup, keep=[POOL_A], updated_at=T0)  # POOL_B already off
+    deactivate_tokens(db, [jup], updated_at=T0)
+
+    assert deactivate_pools_of_inactive_tokens(db, updated_at=T1) == 1
+    assert [(row["pool_address"], row["active"], row["updated_at"]) for row in pools(db)] == [
+        (POOL_A, 0, to_db_time(T1)),
+        (POOL_B, 0, to_db_time(T0)),
+        ("SolPool111111111111111111111111111111111111", 1, to_db_time(T0)),
+    ]
+
+
+def test_deactivate_pools_of_inactive_tokens_with_all_active_changes_nothing(
+    db: sqlite3.Connection,
+) -> None:
+    add_token(db)
+    add_pool(db, token_id(db, "solana", JUP_SOL), POOL_A)
+
+    assert deactivate_pools_of_inactive_tokens(db, updated_at=T1) == 0
+    assert pools(db)[0]["active"] == 1

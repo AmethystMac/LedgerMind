@@ -3,7 +3,9 @@
 A job is an ``async`` function that does one chore and returns how many items it processed.
 ``run_recorded`` wraps each run: it writes a ``job_runs`` row when the run starts, closes it
 with the outcome when it ends, and logs one line. A job that raises is recorded as failed and
-never reaches the scheduler, so one broken job can't stop the others.
+never reaches the scheduler, so one broken job can't stop the others. A ``JobError`` (an
+expected failure such as an API being down) is logged as one line; anything else also gets a
+traceback, since it's probably a bug.
 """
 
 import asyncio
@@ -24,6 +26,13 @@ CANCELLED_ERROR_TEXT = "cancelled at shutdown"
 MAX_ERROR_TEXT_CHARS = 1000
 
 
+class JobError(Exception):
+    """An expected failure whose message says it all (an API down, a missing key).
+
+    ``run_recorded`` records the message and logs it as one line, without a traceback.
+    """
+
+
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -38,6 +47,11 @@ async def run_recorded(conn: sqlite3.Connection, name: str, job: Job, now: Clock
         _finish(conn, name, run_id, now, ok=False, error_text=CANCELLED_ERROR_TEXT)
         logger.warning("%s: cancelled at shutdown after %d ms", name, _elapsed_ms(began))
         raise
+    except JobError as exc:
+        error_text = str(exc)[:MAX_ERROR_TEXT_CHARS]
+        _finish(conn, name, run_id, now, ok=False, error_text=error_text)
+        logger.error("%s: failed after %d ms: %s", name, _elapsed_ms(began), error_text)
+        return
     except Exception as exc:
         error_text = f"{type(exc).__name__}: {exc}"[:MAX_ERROR_TEXT_CHARS]
         _finish(conn, name, run_id, now, ok=False, error_text=error_text)

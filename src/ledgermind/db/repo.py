@@ -6,8 +6,10 @@ by time.
 """
 
 import sqlite3
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 
 INTERRUPTED_ERROR_TEXT = "interrupted: process stopped before the job finished"
 
@@ -149,3 +151,68 @@ def upsert_token(
         "active = 1, updated_at = excluded.updated_at",
         (binance_symbol, base_asset, chain, contract_address, to_db_time(updated_at)),
     )
+
+
+@dataclass(frozen=True)
+class TokenRow:
+    """One row of ``tokens``: a Binance pair's coin on one chain."""
+
+    id: int
+    binance_symbol: str
+    base_asset: str
+    chain: str
+    contract_address: str
+
+
+def active_tokens(conn: sqlite3.Connection, chains: Sequence[str]) -> list[TokenRow]:
+    """Active tokens on ``chains``, in the order they were added."""
+    if not chains:
+        return []
+    placeholders = ", ".join("?" for _ in chains)
+    rows = conn.execute(
+        "SELECT id, binance_symbol, base_asset, chain, contract_address FROM tokens "
+        f"WHERE active = 1 AND chain IN ({placeholders}) ORDER BY id",
+        tuple(chains),
+    ).fetchall()
+    return [TokenRow(*row) for row in rows]
+
+
+# --- pools -----------------------------------------------------------------------------
+
+
+def upsert_pool(
+    conn: sqlite3.Connection,
+    *,
+    token_id: int,
+    chain: str,
+    pool_address: str,
+    dex: str | None,
+    liquidity_usd: Decimal,
+    updated_at: datetime,
+) -> None:
+    """Add the pool at (``chain``, ``pool_address``) for ``token_id``, or refresh and switch it on.
+
+    The trade collector's state (``last_polled_at``, ``last_trade_cursor``) is left as it is.
+    """
+    conn.execute(
+        "INSERT INTO pools (token_id, chain, pool_address, dex, liquidity_usd, active, "
+        "updated_at) VALUES (?, ?, ?, ?, ?, 1, ?) "
+        "ON CONFLICT (chain, pool_address) DO UPDATE SET "
+        "token_id = excluded.token_id, dex = excluded.dex, "
+        "liquidity_usd = excluded.liquidity_usd, active = 1, updated_at = excluded.updated_at",
+        (token_id, chain, pool_address, dex, str(liquidity_usd), to_db_time(updated_at)),
+    )
+
+
+def deactivate_pools(
+    conn: sqlite3.Connection, *, token_id: int, keep: Collection[str], updated_at: datetime
+) -> int:
+    """Switch off ``token_id``'s active pools whose address isn't in ``keep``; return how many."""
+    stamp = to_db_time(updated_at)
+    kept = tuple(keep)
+    not_kept = f" AND pool_address NOT IN ({', '.join('?' for _ in kept)})" if kept else ""
+    cursor = conn.execute(
+        f"UPDATE pools SET active = 0, updated_at = ? WHERE token_id = ? AND active = 1{not_kept}",
+        (stamp, token_id, *kept),
+    )
+    return cursor.rowcount

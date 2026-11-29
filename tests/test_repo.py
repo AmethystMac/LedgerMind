@@ -1,9 +1,10 @@
-"""Query helpers: job_runs (open, finish, close what a crash left open, read back) and tokens."""
+"""Query helpers: job_runs (open, finish, close what a crash left open), tokens and pools."""
 
 import re
 import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -12,13 +13,17 @@ from ledgermind.db.migrate import open_database
 from ledgermind.db.repo import (
     INTERRUPTED_ERROR_TEXT,
     JobRun,
+    TokenRow,
+    active_tokens,
     close_interrupted_job_runs,
+    deactivate_pools,
     finish_job_run,
     from_db_time,
     last_successful_job_run,
     latest_job_runs,
     start_job_run,
     to_db_time,
+    upsert_pool,
     upsert_token,
 )
 
@@ -344,3 +349,151 @@ def test_upsert_token_rejects_a_naive_timestamp(db: sqlite3.Connection) -> None:
         add_token(db, at=datetime(2026, 11, 28, 12, 0))  # noqa: DTZ001
 
     assert tokens(db) == []
+
+
+# --- active_tokens ---------------------------------------------------------------------
+
+
+def token_id(conn: sqlite3.Connection, chain: str, address: str) -> int:
+    row = conn.execute(
+        "SELECT id FROM tokens WHERE chain = ? AND contract_address = ?", (chain, address)
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_active_tokens_lists_active_tokens_on_the_given_chains(db: sqlite3.Connection) -> None:
+    add_token(db, "JUPUSDT", "solana", JUP_SOL)
+    add_token(db, "UNIUSDT", "eth", ADDR)
+    add_token(db, "UNIUSDT", "bsc", ADDR)
+    add_token(db, "OLDUSDT", "eth", "0x" + "cd" * 20)
+    db.execute("UPDATE tokens SET active = 0 WHERE binance_symbol = 'OLDUSDT'")
+
+    found = active_tokens(db, ["eth", "solana"])
+
+    assert found == [
+        TokenRow(token_id(db, "solana", JUP_SOL), "JUPUSDT", "JUP", "solana", JUP_SOL),
+        TokenRow(token_id(db, "eth", ADDR), "UNIUSDT", "UNI", "eth", ADDR),
+    ]
+
+
+def test_active_tokens_with_no_chains_is_empty(db: sqlite3.Connection) -> None:
+    add_token(db)
+
+    assert active_tokens(db, []) == []
+
+
+# --- pools: upsert_pool and deactivate_pools -------------------------------------------
+
+POOL_A = "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg"
+POOL_B = "C1MgLojNLWBKADvu9BHdtgzz1oZX4dZ5zGdGcgvvW8Wz"
+
+
+def pools(conn: sqlite3.Connection) -> list[dict[str, object]]:
+    cursor = conn.execute("SELECT * FROM pools ORDER BY id")
+    names = [column[0] for column in cursor.description]
+    return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+
+
+def add_pool(
+    conn: sqlite3.Connection,
+    token: int,
+    address: str = POOL_A,
+    liquidity: str = "1631447.2413",
+    at: datetime = T0,
+    dex: str | None = "meteora",
+) -> None:
+    upsert_pool(
+        conn,
+        token_id=token,
+        chain="solana",
+        pool_address=address,
+        dex=dex,
+        liquidity_usd=Decimal(liquidity),
+        updated_at=at,
+    )
+
+
+def test_upsert_pool_adds_an_active_row(db: sqlite3.Connection) -> None:
+    add_token(db)
+    jup = token_id(db, "solana", JUP_SOL)
+
+    add_pool(db, jup)
+
+    [row] = pools(db)
+    assert row["token_id"] == jup
+    assert row["chain"] == "solana"
+    assert row["pool_address"] == POOL_A
+    assert row["dex"] == "meteora"
+    assert row["liquidity_usd"] == "1631447.2413"  # exact decimal text
+    assert row["active"] == 1
+    assert row["updated_at"] == to_db_time(T0)
+    assert row["last_polled_at"] is None
+
+
+def test_upsert_pool_refreshes_the_same_pool_and_keeps_its_polling_state(
+    db: sqlite3.Connection,
+) -> None:
+    add_token(db)
+    add_token(db, "SOLUSDT", "solana", "So11111111111111111111111111111111111111112")
+    jup = token_id(db, "solana", JUP_SOL)
+    sol = token_id(db, "solana", "So11111111111111111111111111111111111111112")
+    add_pool(db, jup)
+    db.execute("UPDATE pools SET active = 0, last_polled_at = 'x', last_trade_cursor = 'c'")
+
+    add_pool(db, sol, liquidity="2000000", at=T1, dex="orca")
+
+    [row] = pools(db)
+    assert row["token_id"] == sol  # the pool now belongs to the other token
+    assert row["liquidity_usd"] == "2000000"
+    assert row["dex"] == "orca"
+    assert row["active"] == 1
+    assert row["updated_at"] == to_db_time(T1)
+    assert (row["last_polled_at"], row["last_trade_cursor"]) == ("x", "c")
+
+
+def test_upsert_pool_accepts_an_unknown_dex(db: sqlite3.Connection) -> None:
+    add_token(db)
+
+    add_pool(db, token_id(db, "solana", JUP_SOL), dex=None)
+
+    assert pools(db)[0]["dex"] is None
+
+
+def test_deactivate_pools_switches_off_the_tokens_other_pools(db: sqlite3.Connection) -> None:
+    add_token(db)
+    add_token(db, "SOLUSDT", "solana", "So11111111111111111111111111111111111111112")
+    jup = token_id(db, "solana", JUP_SOL)
+    sol = token_id(db, "solana", "So11111111111111111111111111111111111111112")
+    add_pool(db, jup, POOL_A)
+    add_pool(db, jup, POOL_B)
+    add_pool(db, sol, "SolPool111111111111111111111111111111111111")
+
+    switched_off = deactivate_pools(db, token_id=jup, keep=[POOL_A], updated_at=T1)
+
+    assert switched_off == 1
+    assert [(row["pool_address"], row["active"], row["updated_at"]) for row in pools(db)] == [
+        (POOL_A, 1, to_db_time(T0)),
+        (POOL_B, 0, to_db_time(T1)),
+        ("SolPool111111111111111111111111111111111111", 1, to_db_time(T0)),
+    ]
+
+
+def test_deactivate_pools_with_nothing_to_keep_switches_off_all(db: sqlite3.Connection) -> None:
+    add_token(db)
+    jup = token_id(db, "solana", JUP_SOL)
+    add_pool(db, jup, POOL_A)
+    add_pool(db, jup, POOL_B)
+
+    assert deactivate_pools(db, token_id=jup, keep=[], updated_at=T1) == 2
+    assert [row["active"] for row in pools(db)] == [0, 0]
+
+
+def test_deactivate_pools_leaves_already_inactive_pools_alone(db: sqlite3.Connection) -> None:
+    add_token(db)
+    jup = token_id(db, "solana", JUP_SOL)
+    add_pool(db, jup, POOL_B)
+    deactivate_pools(db, token_id=jup, keep=[], updated_at=T0)
+
+    assert deactivate_pools(db, token_id=jup, keep=[], updated_at=T1) == 0
+    assert pools(db)[0]["updated_at"] == to_db_time(T0)

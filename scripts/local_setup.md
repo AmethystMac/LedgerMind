@@ -89,6 +89,23 @@ It prints how many Binance coins were matched to a contract on each blockchain i
 An HTTP 401 error means the key or secret is wrong; a "clock" error means the laptop's time is
 off (step 2).
 
+Then find the DEX pools to watch for those coins (no key needed):
+
+```bash
+uv run python -m ledgermind find-pools
+```
+
+It asks GeckoTerminal for each coin's biggest pool and saves the ones holding at least
+`min_liquidity_usd` (`[universe]` in `config.toml`, default $50,000). GeckoTerminal's free API
+allows only about 5 calls a minute, so this takes about 5 minutes; run it again to refresh.
+It prints how many coins got a pool on each chain, and which coins have none. An HTTP 429 error
+means GeckoTerminal is limiting this IP (a VPN exit is a common cause): the bot already waits
+and retries a few times, so just try again later.
+
+Every setting you can change is in `config.toml`, one section per area, with a one-line comment
+above each. A setting missing from your `config.toml` uses its default; to change a new one,
+copy its line from `config.example.toml`. Leave the `[do_not_edit]` section alone.
+
 Always run the bot's commands from the project folder: that's where it looks for
 `config.toml`, `.env`, `data/` and `logs/`.
 
@@ -210,6 +227,7 @@ tail -n 50 logs/ledgermind.log
 3. `tail -n 100 logs/ledgermind.log`: look for `ERROR` or a traceback.
 4. `uv run python -m ledgermind market`: can the laptop reach Binance?
    `uv run python -m ledgermind map-tokens`: does the API key still work?
+   `uv run python -m ledgermind find-pools`: can the laptop reach GeckoTerminal? (slow)
 5. Restart: Ctrl+C in tmux (if it's still running), then `uv run python -m ledgermind run`.
 
 Don't open the database with the system `sqlite3` tool: on CentOS Stream 9 it's too old for

@@ -1,5 +1,6 @@
 """Config loading: defaults, validation, clear errors, and secrets from the environment."""
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,9 @@ from ledgermind.config import (
     AppConfig,
     BinanceSettings,
     ConfigError,
+    DoNotEditSettings,
+    GeckoTerminalRetrySettings,
+    GeckoTerminalSettings,
     LoggingSettings,
     Secrets,
     Settings,
@@ -357,6 +361,170 @@ def test_unknown_universe_key_is_rejected(tmp_path: Path) -> None:
     assert "universe.chain" in str(excinfo.value)
 
 
+# --- universe: pools per token and minimum liquidity -----------------------------------
+
+
+def test_pool_settings_default_to_one_pool_of_at_least_50000_usd(tmp_path: Path) -> None:
+    config = load(tmp_path, "")
+
+    assert config.settings.universe.pools_per_token == 1
+    assert config.settings.universe.min_liquidity_usd == Decimal("50000")
+    assert isinstance(config.settings.universe.min_liquidity_usd, Decimal)
+
+
+def test_pool_settings_load(tmp_path: Path) -> None:
+    config = load(tmp_path, "[universe]\npools_per_token = 3\nmin_liquidity_usd = 12345.67\n")
+
+    assert config.settings.universe.pools_per_token == 3
+    # Exactly the number written, not the nearest binary float.
+    assert config.settings.universe.min_liquidity_usd == Decimal("12345.67")
+
+
+@pytest.mark.parametrize("count", [1, 20])
+def test_pools_per_token_limits_are_accepted(tmp_path: Path, count: int) -> None:
+    config = load(tmp_path, f"[universe]\npools_per_token = {count}\n")
+
+    assert config.settings.universe.pools_per_token == count
+
+
+@pytest.mark.parametrize("count", ["0", "-1", "21", "1.5", '"2"'])
+def test_pools_per_token_out_of_range_is_rejected(tmp_path: Path, count: str) -> None:
+    # GeckoTerminal sends at most 20 pools per token in one page.
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[universe]\npools_per_token = {count}\n")
+
+    assert "universe.pools_per_token" in str(excinfo.value)
+
+
+def test_min_liquidity_of_zero_is_accepted(tmp_path: Path) -> None:
+    config = load(tmp_path, "[universe]\nmin_liquidity_usd = 0\n")
+
+    assert config.settings.universe.min_liquidity_usd == 0
+
+
+@pytest.mark.parametrize("amount", ["-1", "nan", "inf", '"lots"'])
+def test_bad_min_liquidity_is_rejected(tmp_path: Path, amount: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[universe]\nmin_liquidity_usd = {amount}\n")
+
+    assert "universe.min_liquidity_usd" in str(excinfo.value)
+
+
+# --- geckoterminal section -------------------------------------------------------------
+
+
+def test_geckoterminal_defaults(tmp_path: Path) -> None:
+    config = load(tmp_path, "")
+
+    assert config.settings.geckoterminal == GeckoTerminalSettings()
+    assert config.settings.geckoterminal.base_url == "https://api.geckoterminal.com/api/v2"
+    assert config.settings.geckoterminal.timeout_seconds == 10
+    assert config.settings.geckoterminal.calls_per_minute == 5
+
+
+def test_geckoterminal_section_loads(tmp_path: Path) -> None:
+    config = load(
+        tmp_path,
+        '[geckoterminal]\nbase_url = "https://gt.example.com/api/v2/"\n'
+        "timeout_seconds = 4.5\ncalls_per_minute = 2\n",
+    )
+
+    assert config.settings.geckoterminal.base_url == "https://gt.example.com/api/v2"
+    assert config.settings.geckoterminal.timeout_seconds == 4.5
+    assert config.settings.geckoterminal.calls_per_minute == 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://api.geckoterminal.com/api/v2",
+        "api.geckoterminal.com",
+        "",
+        "https://",
+        "https://api.geckoterminal.com/api/v2?x=1",
+    ],
+)
+def test_geckoterminal_base_url_must_be_https(tmp_path: Path, url: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f'[geckoterminal]\nbase_url = "{url}"\n')
+
+    assert "geckoterminal.base_url" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8080/api/v2", "http://localhost:9000"])
+def test_geckoterminal_base_url_may_be_plain_http_on_this_machine(url: str) -> None:
+    assert GeckoTerminalSettings(base_url=url).base_url == url
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 61])
+def test_geckoterminal_timeout_out_of_range_is_rejected(tmp_path: Path, seconds: int) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[geckoterminal]\ntimeout_seconds = {seconds}\n")
+
+    assert "geckoterminal.timeout_seconds" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("rate", [1, 30])
+def test_geckoterminal_call_rate_limits_are_accepted(tmp_path: Path, rate: int) -> None:
+    config = load(tmp_path, f"[geckoterminal]\ncalls_per_minute = {rate}\n")
+
+    assert config.settings.geckoterminal.calls_per_minute == rate
+
+
+@pytest.mark.parametrize("rate", ["0", "-5", "31", "2.5"])
+def test_geckoterminal_call_rate_out_of_range_is_rejected(tmp_path: Path, rate: str) -> None:
+    # 30 a minute is the most GeckoTerminal has ever documented; today it's about 5.
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[geckoterminal]\ncalls_per_minute = {rate}\n")
+
+    assert "geckoterminal.calls_per_minute" in str(excinfo.value)
+
+
+def test_unknown_geckoterminal_key_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, "[geckoterminal]\ncalls_per_min = 5\n")
+
+    assert "geckoterminal.calls_per_min" in str(excinfo.value)
+
+
+# --- do_not_edit section (internal tuning) ---------------------------------------------
+
+
+def test_geckoterminal_retry_waits_default_to_30_60_120(tmp_path: Path) -> None:
+    config = load(tmp_path, "")
+
+    assert config.settings.do_not_edit == DoNotEditSettings()
+    assert config.settings.do_not_edit.geckoterminal == GeckoTerminalRetrySettings()
+    assert config.settings.do_not_edit.geckoterminal.retry_waits_seconds == (30, 60, 120)
+
+
+def test_geckoterminal_retry_waits_load(tmp_path: Path) -> None:
+    config = load(tmp_path, "[do_not_edit.geckoterminal]\nretry_waits_seconds = [5, 10.5]\n")
+
+    assert config.settings.do_not_edit.geckoterminal.retry_waits_seconds == (5, 10.5)
+
+
+def test_no_retry_waits_means_no_retries(tmp_path: Path) -> None:
+    config = load(tmp_path, "[do_not_edit.geckoterminal]\nretry_waits_seconds = []\n")
+
+    assert config.settings.do_not_edit.geckoterminal.retry_waits_seconds == ()
+
+
+@pytest.mark.parametrize("waits", ["[0]", "[-1]", "[601]", "[1, 2, 3, 4, 5, 6]", "30"])
+def test_bad_retry_waits_are_rejected(tmp_path: Path, waits: str) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, f"[do_not_edit.geckoterminal]\nretry_waits_seconds = {waits}\n")
+
+    assert "do_not_edit.geckoterminal.retry_waits_seconds" in str(excinfo.value)
+
+
+def test_unknown_do_not_edit_key_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load(tmp_path, "[do_not_edit.geckoterminal]\nretry_wait_seconds = [1]\n")
+
+    assert "do_not_edit.geckoterminal.retry_wait_seconds" in str(excinfo.value)
+
+
 # --- committed templates stay in sync with the code ------------------------------------
 
 
@@ -364,6 +532,28 @@ def test_example_config_loads_and_matches_defaults(tmp_path: Path) -> None:
     config = load_config(REPO_ROOT / "config.example.toml", tmp_path / ".env")
 
     assert config.settings == Settings()
+
+
+def test_example_config_has_a_one_line_comment_above_every_setting() -> None:
+    """Every setting in the template has its own comment line right above it."""
+    lines = (REPO_ROOT / "config.example.toml").read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(lines):
+        if not line or line.startswith(("#", "[")):
+            continue
+        assert "=" in line, f"line {number + 1}: {line!r}"
+        above = lines[number - 1]
+        assert above.startswith("# "), f"line {number + 1} has no comment above: {line!r}"
+        assert number < 2 or not lines[number - 2].startswith("#"), (
+            f"line {number + 1}: the comment above {line!r} is more than one line"
+        )
+
+
+def test_example_config_warns_before_the_do_not_edit_section() -> None:
+    text = (REPO_ROOT / "config.example.toml").read_text(encoding="utf-8")
+    before, _, _ = text.partition("[do_not_edit")
+
+    assert "[do_not_edit" in text
+    assert "break" in before.splitlines()[-1].lower()
 
 
 def test_example_env_lists_exactly_the_known_secrets() -> None:

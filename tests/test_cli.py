@@ -1,4 +1,4 @@
-"""The command line: ``python -m ledgermind run | status | market | map-tokens``."""
+"""The command line: ``python -m ledgermind run | status | market | map-tokens | find-pools``."""
 
 import logging
 import signal
@@ -16,7 +16,7 @@ from fake_binance import FakeBinance
 from ledgermind import __version__, app
 from ledgermind.cli import main
 from ledgermind.db.migrate import open_database
-from ledgermind.db.repo import finish_job_run, start_job_run
+from ledgermind.db.repo import finish_job_run, start_job_run, upsert_token
 from ledgermind.jobs import utc_now
 
 TIMEOUT = 10.0
@@ -156,7 +156,7 @@ def test_status_without_database_exits_1_with_message(
     assert not paths["db_path"].exists()
 
 
-@pytest.mark.parametrize("command", ["run", "status", "market"])
+@pytest.mark.parametrize("command", ["run", "status", "market", "find-pools"])
 def test_bad_config_exits_with_message(paths: dict[str, Path], command: str) -> None:
     paths["config_path"].write_text('mode = "yolo"\n', encoding="utf-8")
 
@@ -412,6 +412,124 @@ def test_map_tokens_logs_to_the_console_only(
     assert main(["map-tokens"], **map_paths) == 0
 
     assert not map_paths["log_dir"].exists()
+
+
+# --- find-pools (each token's top pools from GeckoTerminal into the pools table) -------
+
+JUP = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"
+SOL = "So11111111111111111111111111111111111111112"
+SOLANA_MULTI = f"/api/v2/networks/solana/tokens/multi/{JUP},{WIF},{SOL}"
+
+
+@pytest.fixture
+def pool_paths(paths: dict[str, Path], fake_binance: FakeBinance) -> dict[str, Path]:
+    """Config pointing GeckoTerminal at the fake server (it serves any path), Solana only."""
+    paths["config_path"].write_text(
+        'mode = "paper"\n[universe]\nchains = ["solana"]\n'
+        f'[geckoterminal]\nbase_url = "{fake_binance.base_url}/api/v2"\n'
+        "[do_not_edit.geckoterminal]\nretry_waits_seconds = []\n",
+        encoding="utf-8",
+    )
+    return paths
+
+
+def add_solana_tokens(db_path: Path) -> None:
+    conn = open_database(db_path)
+    try:
+        for symbol, address in (("JUPUSDT", JUP), ("WIFUSDT", WIF), ("SOLUSDT", SOL)):
+            upsert_token(
+                conn,
+                binance_symbol=symbol,
+                base_asset=symbol.removesuffix("USDT"),
+                chain="solana",
+                contract_address=address,
+                updated_at=utc_now(),
+            )
+    finally:
+        conn.close()
+
+
+def pool_rows(db_path: Path) -> list[tuple[str, str, int]]:
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute(
+            "SELECT t.binance_symbol, p.pool_address, p.active FROM pools p "
+            "JOIN tokens t ON t.id = p.token_id ORDER BY t.binance_symbol"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def test_find_pools_fills_the_pools_table_and_prints_a_summary(
+    pool_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_solana_tokens(pool_paths["db_path"])
+    fake_binance.reply(SOLANA_MULTI, fixture="geckoterminal/tokens_multi_solana.json")
+
+    code = main(["find-pools"], **pool_paths)
+
+    assert code == 0
+    assert pool_rows(pool_paths["db_path"]) == [
+        ("JUPUSDT", "C8Gr6AUuq9hEdSYJzoEpNcdjpojPZwqG5MtQbeouNNwg", 1),
+        ("SOLUSDT", "4YmcGmwEdEfMhP6bGgt1V2tASykC2K6Sg5oBxRyNabK8", 1),
+        ("WIFUSDT", "EP2ib6dYdEeqD8MfE2ezHCxX3kP3K2eLKkirfPm5eyMx", 1),
+    ]
+    out = capsys.readouterr().out
+    assert "3 of 3 tokens" in out
+    assert "3 pools saved" in out
+    [request] = fake_binance.requests_to(SOLANA_MULTI)
+    assert request.query == {"include": "top_pools"}
+
+
+def test_find_pools_twice_updates_instead_of_duplicating(
+    pool_paths: dict[str, Path], fake_binance: FakeBinance
+) -> None:
+    add_solana_tokens(pool_paths["db_path"])
+    fake_binance.reply(SOLANA_MULTI, fixture="geckoterminal/tokens_multi_solana.json")
+    fake_binance.reply(SOLANA_MULTI, fixture="geckoterminal/tokens_multi_solana.json")
+
+    assert main(["find-pools"], **pool_paths) == 0
+    assert main(["find-pools"], **pool_paths) == 0
+
+    assert len(pool_rows(pool_paths["db_path"])) == 3
+
+
+def test_find_pools_without_tokens_exits_1_and_says_to_map_tokens_first(
+    pool_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(["find-pools"], **pool_paths)
+
+    assert code == 1
+    assert "map-tokens" in capsys.readouterr().err
+    assert fake_binance.requests == []
+
+
+def test_find_pools_when_geckoterminal_fails_exits_1_with_message(
+    pool_paths: dict[str, Path], fake_binance: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_solana_tokens(pool_paths["db_path"])
+    fake_binance.reply(SOLANA_MULTI, raw="<html>bad gateway</html>", status=502)
+
+    code = main(["find-pools"], **pool_paths)
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "GeckoTerminal error" in captured.err
+    assert "502" in captured.err
+    assert "Traceback" not in captured.err
+    assert pool_rows(pool_paths["db_path"]) == []
+
+
+def test_find_pools_logs_to_the_console_only(
+    pool_paths: dict[str, Path], fake_binance: FakeBinance
+) -> None:
+    add_solana_tokens(pool_paths["db_path"])
+    fake_binance.reply(SOLANA_MULTI, fixture="geckoterminal/tokens_multi_solana.json")
+
+    assert main(["find-pools"], **pool_paths) == 0
+
+    assert not pool_paths["log_dir"].exists()
 
 
 # --- the real processes, end to end ----------------------------------------------------

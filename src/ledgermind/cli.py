@@ -1,4 +1,4 @@
-"""The command line: ``python -m ledgermind run | status | market | map-tokens``.
+"""The command line: ``python -m ledgermind run | status | market | map-tokens | find-pools``.
 
 - ``run`` starts the bot (scheduler and all jobs) until Ctrl+C or SIGTERM.
 - ``status`` prints the mode, the database path, the last heartbeat and the last run of each
@@ -9,6 +9,9 @@
 - ``map-tokens`` asks Binance (with the read-only API key from ``.env``) which contract each
   trading spot USDT pair's coin has on the configured chains, saves them in the ``tokens`` table
   and prints a summary. It logs to the console only, so it's safe while the bot is running.
+- ``find-pools`` asks GeckoTerminal for each saved token's biggest DEX pools, saves the ones to
+  watch in the ``pools`` table and prints a summary. It runs at GeckoTerminal's slow free rate
+  (about 5 minutes for every token with one pool each) and logs to the console only.
 
 Run them from the project folder: ``config.toml``, ``.env``, ``data/`` and ``logs/`` are found
 relative to it.
@@ -19,6 +22,7 @@ import asyncio
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ledgermind import __version__, app
 from ledgermind.config import DEFAULT_CONFIG_PATH, DEFAULT_ENV_PATH, load_config_or_exit
@@ -26,6 +30,9 @@ from ledgermind.db.migrate import DEFAULT_DB_PATH, MigrationError, open_database
 from ledgermind.jobs import utc_now
 from ledgermind.logging_setup import DEFAULT_LOG_DIR, setup_logging
 from ledgermind.status import StatusError, format_status, read_status
+
+if TYPE_CHECKING:
+    from ledgermind.universe.pools import PoolRefresh
 
 PROG = "ledgermind"
 
@@ -50,6 +57,8 @@ def main(
         return _market(config_path, env_path, args.symbols)
     if args.command == "map-tokens":
         return _map_tokens(config_path, env_path, db_path)
+    if args.command == "find-pools":
+        return _find_pools(config_path, env_path, db_path)
     parser.print_help(sys.stderr)
     return 2
 
@@ -76,6 +85,10 @@ def _parser() -> argparse.ArgumentParser:
         "map-tokens",
         help="find each coin's contract on the configured chains and save them (needs the "
         "Binance key)",
+    )
+    commands.add_parser(
+        "find-pools",
+        help="find each saved token's biggest DEX pools on GeckoTerminal and save them (slow)",
     )
     return parser
 
@@ -134,4 +147,35 @@ def _map_tokens(config_path: Path, env_path: Path, db_path: Path) -> int:
     finally:
         conn.close()
     print(format_mapping(mapping, config.settings.universe.chains, saved))
+    return 0
+
+
+def _find_pools(config_path: Path, env_path: Path, db_path: Path) -> int:
+    config = load_config_or_exit(config_path, env_path)
+    settings = config.settings
+    setup_logging(settings.logging, None)  # console only: never touch the log file
+    from ledgermind.sources.geckoterminal import GeckoTerminal, GeckoTerminalError
+    from ledgermind.universe.pools import format_refresh, refresh_pools
+
+    async def refresh() -> PoolRefresh:
+        async with GeckoTerminal(settings.geckoterminal, settings.do_not_edit.geckoterminal) as gt:
+            return await refresh_pools(conn, gt, settings.universe)
+
+    try:
+        conn = open_database(db_path)
+    except MigrationError as exc:
+        print(f"Database error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        result = asyncio.run(refresh())
+    except GeckoTerminalError as exc:
+        print(f"GeckoTerminal error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    summary = format_refresh(result, settings.universe.min_liquidity_usd)
+    if result.token_count == 0:
+        print(summary, file=sys.stderr)
+        return 1
+    print(summary)
     return 0

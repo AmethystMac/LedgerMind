@@ -13,6 +13,7 @@ Two sources, kept apart on purpose:
 import re
 import tomllib
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
@@ -47,6 +48,10 @@ class LoggingSettings(BaseModel):
 
 # https:// for anything real; plain http:// only to a test server on this machine.
 _BASE_URL_PATTERN = re.compile(r"https://[^/\s:]+(:\d+)?|http://(127\.0\.0\.1|localhost)(:\d+)?")
+# The same, with an optional path (e.g. /api/v2) but no query or fragment.
+_BASE_URL_WITH_PATH_PATTERN = re.compile(
+    r"(https://[^/\s:?#]+|http://(127\.0\.0\.1|localhost))(:\d+)?(/[^\s?#]*)?"
+)
 
 
 class BinanceSettings(BaseModel):
@@ -78,6 +83,11 @@ class UniverseSettings(BaseModel):
 
     # GeckoTerminal chain IDs to watch. Each extra chain spreads the API budget thinner.
     chains: tuple[str, ...] = DEFAULT_CHAINS
+    # How many of each token's biggest pools to watch. GeckoTerminal sends 20 per page, and
+    # with 1 a single call covers 30 tokens; above 1 it's one call per token.
+    pools_per_token: int = Field(default=1, ge=1, le=20, strict=True)
+    # Pools holding less than this many US dollars are ignored.
+    min_liquidity_usd: Decimal = Field(default=Decimal(50_000), ge=0, allow_inf_nan=False)
 
     @field_validator("chains")
     @classmethod
@@ -94,6 +104,57 @@ class UniverseSettings(BaseModel):
         return value
 
 
+class GeckoTerminalSettings(BaseModel):
+    """The ``[geckoterminal]`` section: GeckoTerminal's free API (DEX pools and trades)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: str = "https://api.geckoterminal.com/api/v2"
+    timeout_seconds: float = Field(default=10, gt=0, le=60)
+    # Shared by every GeckoTerminal call. Its keyless limit is about 5 a minute per IP (measured
+    # 2026-11-28; the old documented limit was 30).
+    calls_per_minute: int = Field(default=5, ge=1, le=30, strict=True)
+
+    @field_validator("base_url")
+    @classmethod
+    def _check_base_url(cls, value: str) -> str:
+        url = value.rstrip("/")
+        if not _BASE_URL_WITH_PATH_PATTERN.fullmatch(url):
+            raise ValueError(
+                "must be an https:// address with no query, like "
+                "https://api.geckoterminal.com/api/v2"
+            )
+        return url
+
+
+class GeckoTerminalRetrySettings(BaseModel):
+    """``[do_not_edit.geckoterminal]``: how GeckoTerminal calls are retried."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # Seconds to wait before each retry after a 429 (GeckoTerminal sends no Retry-After), a 5xx
+    # or a timeout; one retry per entry. Empty means no retries.
+    retry_waits_seconds: tuple[float, ...] = Field(default=(30, 60, 120), max_length=5)
+
+    @field_validator("retry_waits_seconds")
+    @classmethod
+    def _check_waits(cls, value: tuple[float, ...]) -> tuple[float, ...]:
+        for wait in value:
+            if not 0 < wait <= 600:
+                raise ValueError(
+                    f"each wait must be more than 0 and at most 600 seconds, got {wait}"
+                )
+        return value
+
+
+class DoNotEditSettings(BaseModel):
+    """The ``[do_not_edit]`` section: internal tuning that is easy to get wrong."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    geckoterminal: GeckoTerminalRetrySettings = Field(default_factory=GeckoTerminalRetrySettings)
+
+
 class Settings(BaseModel):
     """Tunables from ``config.toml``."""
 
@@ -103,6 +164,8 @@ class Settings(BaseModel):
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     binance: BinanceSettings = Field(default_factory=BinanceSettings)
     universe: UniverseSettings = Field(default_factory=UniverseSettings)
+    geckoterminal: GeckoTerminalSettings = Field(default_factory=GeckoTerminalSettings)
+    do_not_edit: DoNotEditSettings = Field(default_factory=DoNotEditSettings)
 
 
 class Secrets(BaseSettings):
